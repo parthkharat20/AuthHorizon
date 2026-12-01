@@ -102,3 +102,38 @@ tamarin-prover --prove formal/sanity_tamarin.spthy
 ### What Could Still Go Wrong (Pre-Implementation Limitations)
 * Symbolic Tamarin proofs assume ideal Dolev-Yao cryptography (no hash collisions or signature bugs), one active delayed SKU per symbolic trace, and single `/reauthorize` hop (`E0 -> E1`), while `Z3` proves state transitions up to `STEPS=6`.
 * The runnable FastAPI/SQLite codebase (`backend/`) still matches `v0-hackathon` behavior until Days 4–5 implement Ed25519 receipts, integer-cents SQLite schema, `GatewayIntent` phase-locking, and offline dispute arbitration.
+
+---
+
+## Day 4–5 (CHECKPOINT 3): `Split-Link` Crypto, Minor-Unit Ledger & Runtime Hardening
+
+### What Changed Across Days 4–5
+1. **Protocol Cryptographic & State Core (`backend/protocol/`):**
+   * [`money.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/money.py): Integer minor-unit (`cents`) algebra rejecting sub-cent floats (`0.335`), non-finite values, or negative conservation skew (`captured_cents + held_cents + voided_cents == total_cents`).
+   * [`merkle.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/merkle.py): Domain-separated `SPLITLINK_LEAF_V1` / `SPLITLINK_NODE_V1` SHA-256 Cart Merkle tree (`CartMerkleTree`) with deterministic leaf ordering and inclusion proof verification.
+   * [`receipts.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/receipts.py): Ed25519 identities and domain-separated signatures (`SPLITLINK_INIT_V1`, `SPLITLINK_REAUTH_V1`, `SPLITLINK_NOTICE_V1`, `SPLITLINK_CONSENT_V1`, `SPLITLINK_CHAIN_V1`, `SPLITLINK_STH_V1`), enforcing the Tamarin-discovered $pk_B \neq pk_M$ key-domain invariant.
+   * [`state_machine.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/state_machine.py): Acyclic order transition guard, terminal-item (`SHIPPED`/`CANCELLED`) notice guard, server-authoritative swap catalog (`SKU-SWAP-01` = `2500c`, `SKU-SWAP-02` = `2800c`), and FTC `16 CFR Part 435` Tier-1 (`round=1`, definite, `1..30d`) vs. Tier-2 (`round>=2`, indefinite, or `>30d`) classifier.
+   * [`arbitrator.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/arbitrator.py): Zero-trust offline `verify_dispute_bundle` validating Merkle cart roots, monetary conservation, reauthorization hash lineage, FTC opt-in rules, Ed25519 signatures, and bilateral `STH_k` tail-truncation/equivocation checks.
+2. **SQLite Minor-Unit Schema & Trace-Calibrated Gateway (`backend/models.py`, `backend/database.py`, `backend/gateway/*`, `backend/reconciler.py`):**
+   * Replaced `FLOAT` monetary columns in SQLite with integer `*_cents` columns (`total_cents`, `captured_cents`, `held_cents`, `voided_cents`, `unit_cents`, `line_cents`, `swapped_cents`, `amount_cents`) plus SQLAlchemy `hybrid_property` UI views and added `ReauthEpochModel`, `ConsentCapabilityModel`, and `GatewayIntentModel`.
+   * Calibrated [`mock_gateway.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/gateway/mock_gateway.py) to omit synthetic `remaining_amount` in `get_authorization` (matching [`evidence/paypal-sandbox-run.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/evidence/paypal-sandbox-run.json)), added `/reauthorize` handle rotation monotonically retiring prior handles, and updated [`reconciler.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/reconciler.py) to reconcile exact `0`-cent integer `gross - SUM(captures)` bounds.
+3. **Split-Phase Concurrency Isolation & Endpoint Hardening (`backend/gateway/intent_runner.py`, `backend/main.py`):**
+   * Implemented `SplitPhaseCoordinator`: **Phase A** (`BEGIN IMMEDIATE` reservation + single-use capability consumption), **Phase B** (gateway RPC + fail-closed reconciler with no DB write lock held; timeouts transition intent to `UNKNOWN`), and **Phase C** (short `BEGIN IMMEDIATE` monetary commit + signed buyer `STH_k` checkpoint return).
+   * Added `POST /api/orders/{id}/reauthorize`, `POST /api/orders/{id}/consent-challenge`, `POST /api/orders/{id}/commit-auth`, `POST /api/orders/{id}/evaluate-deadline` (FTC Tier-2 auto-void), `POST /api/orders/{id}/recover-intents`, and `Path.is_relative_to` SPA containment (`CWE-22`).
+
+### Verified Defense & Regression Results
+* **Baseline Exploit Matrix vs. `Split-Link` ([`results/split_link_exploits.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/split_link_exploits.json), `HEAD` commit `f362b4f`):** **`10/10 BLOCKED` (`0/10 EXPLOITED`, `0` errors)** — contrasted against `10/10 EXPLOITED` on frozen baseline tag `v0-hackathon` ([`results/baseline.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/baseline.json)).
+* **Regression Suite ([`tests/protocol/`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/tests/protocol/), `backend/tests/`, `tests/formal/`):** `98 passed in 5.46s` (`to_cents`, Merkle inclusion, key-domain check, offline arbitrator tamper/truncation/equivocation, `/reauthorize` + SWAP reconciliation, timeout `UNKNOWN` recovery, FTC Tier-2 auto-void, SPA containment).
+
+### How to Run Day 4–5 Verification
+```bash
+# 1. Run full unit + formal + runtime regression suite
+.venv/bin/pytest -q
+
+# 2. Verify all 10 baseline exploits E01-E10 fail cleanly against committed HEAD
+.venv/bin/python scripts/run_baseline_exploits.py --ref HEAD --output results/split_link_exploits.json
+```
+
+### What Could Still Go Wrong Next (Before Days 6–7 Evaluation)
+* The standalone zero-trust CLI arbitrator (`scripts/verify_dispute.py`), multi-thread `Barrier(2/4/8/16)` SQLite contention + RTT ablation benchmark (`split_phase` vs. `coarse_blocking`), and `300`-episode `Hypothesis RuleBasedStateMachine` model-to-code conformance bridge remain to be implemented and executed on Days 6–7.
+* The React frontend UI (`frontend/`) has not yet been checked against the new `consent-challenge` + Ed25519 signature workflow.

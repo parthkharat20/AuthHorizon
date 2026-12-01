@@ -40,3 +40,31 @@ This document explains each module, how the pieces fit together, what vulnerabil
 
 ### What Could Still Go Wrong Right Now (Before Phase 2/3)
 * `main` currently shares **all** the protocol, authorization, reconciliation, and hash-chain vulnerabilities E01–E10 demonstrated on `v0-hackathon`; Phase 0 only stabilized tooling, removed noise, and proved the baseline exploits reproducibly.
+
+---
+
+## Day 1 (2 Dec 2026): Locked Direction (`Split-Link`), Formal Spec & Toolchain
+
+### What Changed on Day 1
+1. **Locked External Research Scope (`docs/BRAINSTORM.md`):** Chose **`Split-Link`** — formal verification and protocol conformance for deferred split-capture commerce under the contradiction between `PSD2 RTS Art. 5` Dynamic Linking, `FTC 16 CFR Part 435`, and PayPal REST v2 (`29`-day hold, `/reauthorize` handle rotation, omitted `remaining_amount` in `evidence/paypal-sandbox-run.json`).
+2. **Formal Specification (`docs/PROTOCOL_SPEC.md`):** Specified 4 principals (`Buyer`, `Merchant`, `Payment Provider`, `Dolev-Yao Network Adversary`, plus quarantined untrusted AI parser), minor-unit Merkle cart root `H_cart`, monotonic `/reauthorize` chain `h_r`, two-tier FTC delay deadlines (`<=30d` opt-out vs. `>30d`/round-2 express opt-in), bilateral `STH_k` buyer witness checkpoints, split-phase `GatewayIntent` locking, and properties `P1–P5`.
+3. **Formal Toolchain Installed & Verified:**
+   * Pinned `z3-solver==5.4.1.0` in `backend/requirements.txt` (`Z3: 5.4.1` verified).
+   * Installed native `tamarin-prover 1.12.0` + `maude 3.5.1` (`arm64_tahoe` Homebrew tap) and verified `tamarin-prover --prove formal/sanity_tamarin.spthy` (`2` lemmas verified in `0.10s`).
+4. **Initial Spec Flaw Caught by Bounded Z3 Checking (`formal/z3_protocol_check.py`):**
+   * An initial unguarded draft of `Split-Link` passed `P4` and `P5` (`unsat`) yet failed `P1`, `P2`, and `P3` (`sat`) in Z3 because a merchant could legally dispatch `ACT_NOTICE` or `ACT_REAUTH` **after** item 2 had already settled (`delay_round` incremented post-capture).
+   * Adding explicit terminal-item state guards (`not settled[t]` on notice/consent) and capture-time snapshot invariants fixed the specification cleanly: across `STEPS=6`, all 5 properties (`P1–P5`) report `sat` (counterexamples found in `<35 ms`) on `Baseline-CaaS` and `unsat` (exhaustive bounded guarantee in `<=28 ms`) on `Split-Link`.
+
+### How to Run Day 1 Formal Checks
+```bash
+# 1. Native Tamarin sanity proof
+tamarin-prover --prove formal/sanity_tamarin.spthy
+
+# 2. Z3 sanity & bounded protocol comparison (Baseline-CaaS vs Split-Link)
+.venv/bin/python formal/sanity_z3.py
+.venv/bin/python formal/z3_protocol_check.py
+```
+
+### What Could Still Go Wrong Next
+* Bounded `Z3` (`STEPS=6`) proves safety only up to 6 transitions; full Dolev-Yao symbolic verification in Tamarin (`.spthy` rules for `Baseline-CaaS` vs `Split-Link` on Day 2–3) is still pending.
+* Production FastAPI code (`backend/`) still reflects `v0-hackathon` vulnerability behavior until Days 4–5 implementation.

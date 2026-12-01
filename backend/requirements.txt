@@ -10,3 +10,4 @@ cryptography==50.0.2
 pytest==9.2.0
 httpx==0.29.0
 hypothesis==6.170.27
+z3-solver==5.4.1.0

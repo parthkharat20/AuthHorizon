@@ -1,0 +1,31 @@
+theory SplitLinkSanity
+begin
+
+builtins: signing
+
+rule Init_Key:
+    [ Fr(~sk) ]
+  --[ KeyInit($A, pk(~sk)) ]->
+    [ !Ltk($A, ~sk), !Pk($A, pk(~sk)), Out(pk(~sk)) ]
+
+rule Sign_Commit:
+    [ !Ltk($B, ~skB), Fr(~nonce) ]
+  --[ BuyerSigned($B, ~nonce) ]->
+    [ Out(<'COMMIT', ~nonce, sign(<'COMMIT', ~nonce>, ~skB)>) ]
+
+rule Verify_Commit:
+    [ !Pk($B, pkB), In(<'COMMIT', nonce, sig>) ]
+  --[ Verified($B, nonce), Eq(verify(sig, <'COMMIT', nonce>, pkB), true) ]->
+    [ ]
+
+restriction Equality:
+    "All x y #i. Eq(x, y) @ i ==> x = y"
+
+lemma sanity_honest_trace:
+    exists-trace
+    "Ex B n #i #j. BuyerSigned(B, n) @ i & Verified(B, n) @ j & i < j"
+
+lemma sanity_unforgeable_commit:
+    "All B n #j. Verified(B, n) @ j ==> Ex #i. BuyerSigned(B, n) @ i & i < j"
+
+end

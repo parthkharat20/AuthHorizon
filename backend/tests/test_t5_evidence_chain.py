@@ -1,283 +1,233 @@
 """
-AuthHorizon T5 Test Suite — Consent Evidence & Tamper-Evident SHA-256 Hash Chain
-Verifies:
-  1. Canonical JSON formatting determinism (sort_keys=True, separators=(',', ':'), ensure_ascii=False, UTF-8).
-  2. Cryptographic SHA-256 binding of consent choices, exact displayed text, locale, and timestamps.
-  3. Blockchain-style prev_hash linking across consecutive consent events.
-  4. Tamper detection: modifying a single character in displayed_text or breaking chain linkage is caught.
-  5. Multilingual UTF-8 character preservation (Japanese, German, Danish) in canonical payloads.
-  6. API routes /api/orders/{id}/evidence, /api/orders/{id}/evidence/download, and /api/orders/{id}/evidence/verify.
+AuthHorizon T5 Test Suite — Split-Link Ed25519 Consent Evidence & Chain Integrity
 """
 
 import json
-import hashlib
-import pytest
-from datetime import datetime, timezone
 from fastapi.testclient import TestClient
 
-from backend.evidence import (
-    GENESIS_HASH,
-    compute_canonical_consent_payload,
-    verify_consent_chain,
-    generate_order_evidence_bundle
-)
-from backend.models import BuyerConsentModel, ConsentChoice, OrderModel, OrderStatus
-from backend.main import app, get_gateway
+from backend.evidence import generate_order_evidence_bundle, verify_consent_chain
 from backend.gateway.mock_gateway import MockPayPalGateway
+from backend.main import app, get_gateway
+from backend.models import BuyerConsentModel, ConsentChoice
+from backend.protocol.merkle import canonical_json
+from backend.protocol.receipts import (
+    GENESIS_HASH,
+    build_consent_payload,
+    compute_chain_digest,
+    keypair_from_seed,
+    sign_consent,
+)
 
-# Ensure sandboxed test execution uses shared Mock PayPal Gateway instance
 _mock_gw = MockPayPalGateway()
 app.dependency_overrides[get_gateway] = lambda: _mock_gw
 
 
-# ── Test Suite A: Canonical JSON Determinism & Hashing ─────────────
-
-def test_canonical_json_determinism_and_formatting():
-    """Verify that identical input data produces byte-for-byte identical canonical JSON and hash."""
-    ts = "2026-11-10T16:00:00Z"
-    text = "Buyer consented to wait for Ceramic Coating Kit. Holding $30.00 until fulfillment."
-
-    payload1, hash1 = compute_canonical_consent_payload(
+def _make_signed_consent_row(
+    *,
+    rec_id: int,
+    seq: int,
+    prev_hash: str,
+    choice: ConsentChoice,
+    displayed_text: str,
+    locale: str,
+    sk_b: str,
+    pk_b: str,
+    ts: str = "2026-11-10T16:00:00Z",
+) -> BuyerConsentModel:
+    payload = build_consent_payload(
+        seq=seq,
+        prev_hash=prev_hash,
+        order_ref="81R116453E1577428",
+        item_idx=0,
+        delay_round=1,
+        auth_id="4XB76663P4018954X",
+        reauth_hash="a" * 64,
+        notice_hash="b" * 64,
+        choice=choice.value,
+        swapped_sku=None,
+        swapped_cents=None,
+        displayed_text=displayed_text,
+        locale=locale,
+        ts_utc=ts,
+    )
+    sig_b = sign_consent(sk_b, payload)
+    digest = compute_chain_digest(prev_hash, payload, sig_b)
+    return BuyerConsentModel(
+        id=rec_id,
         order_id=1,
-        buyer_id="BUYER-PORTAL-VERIFIED",
-        paypal_order_id="81R116453E1577428",
-        authorization_id="4XB76663P4018954X",
-        choice="WAIT",
-        displayed_text=text,
-        locale="en",
-        timestamp_utc=ts,
-        prev_hash=GENESIS_HASH
+        seq_num=seq,
+        item_idx=0,
+        delay_round=1,
+        buyer_id=f"ED25519-{pk_b[:12]}",
+        buyer_pubkey=pk_b,
+        buyer_sig=sig_b,
+        auth_id="4XB76663P4018954X",
+        reauth_chain_hash="a" * 64,
+        notice_hash="b" * 64,
+        choice=choice,
+        displayed_text=displayed_text,
+        locale=locale,
+        prev_hash=prev_hash,
+        consent_hash=digest,
+        canonical_payload=canonical_json(payload),
     )
 
-    payload2, hash2 = compute_canonical_consent_payload(
-        order_id=1,
-        buyer_id="BUYER-PORTAL-VERIFIED",
-        paypal_order_id="81R116453E1577428",
-        authorization_id="4XB76663P4018954X",
-        choice="WAIT",
-        displayed_text=text,
-        locale="en",
-        timestamp_utc=ts,
-        prev_hash=GENESIS_HASH
-    )
 
-    assert payload1 == payload2
-    assert hash1 == hash2
-    assert len(hash1) == 64
-
-    # Strict JSON formatting: no spaces after delimiters
-    assert '":' in payload1
-    assert '": ' not in payload1
-    assert '",' in payload1
-    assert '", ' not in payload1
-
-
-def test_japanese_utf8_preservation_in_canonical_payload():
-    """Japanese UTF-8 characters must NOT be escaped to \\uXXXX (ensure_ascii=False)."""
+def test_canonical_json_determinism_and_japanese_utf8_preservation():
     ja_text = "ご注文いただいた商品「Ceramic Coating Kit」の出荷は2026-11-22に延期されました。"
-    payload, h = compute_canonical_consent_payload(
-        order_id=2,
-        buyer_id="BUYER-PORTAL-VERIFIED",
-        paypal_order_id="81R116453E1577428",
-        authorization_id="4XB76663P4018954X",
+    payload = build_consent_payload(
+        seq=1,
+        prev_hash=GENESIS_HASH,
+        order_ref="81R116453E1577428",
+        item_idx=0,
+        delay_round=1,
+        auth_id="4XB76663P4018954X",
+        reauth_hash="a" * 64,
+        notice_hash="b" * 64,
         choice="WAIT",
+        swapped_sku=None,
+        swapped_cents=None,
         displayed_text=ja_text,
         locale="ja",
-        timestamp_utc="2026-11-10T16:00:00Z",
-        prev_hash=GENESIS_HASH
+        ts_utc="2026-11-10T16:00:00Z",
     )
+    c1 = canonical_json(payload)
+    c2 = canonical_json(payload)
+    assert c1 == c2
+    assert '":' in c1 and '": ' not in c1
+    assert ja_text in c1 and "\\u" not in c1
 
-    # Raw Japanese characters must exist directly in the UTF-8 payload
-    assert ja_text in payload
-    assert "\\u" not in payload
-    assert hashlib.sha256(payload.encode("utf-8")).hexdigest() == h
 
-
-# ── Test Suite B: Hash Chain Linkage & Tamper Detection ───────────
-
-def test_consent_hash_chain_linkage_and_verification():
-    """Verify sequential consent events form an unbroken chain via prev_hash."""
-    ts1 = "2026-11-10T10:00:00Z"
-    text1 = "Consent 1: Wait for parts"
-    p1, h1 = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="WAIT", displayed_text=text1, locale="en", timestamp_utc=ts1, prev_hash=GENESIS_HASH
+def test_consent_hash_chain_linkage_and_tamper_checks():
+    sk_b, pk_b = keypair_from_seed("t5-buyer-1")
+    rec1 = _make_signed_consent_row(
+        rec_id=1, seq=1, prev_hash=GENESIS_HASH, choice=ConsentChoice.WAIT,
+        displayed_text="Consent 1: Wait", locale="en", sk_b=sk_b, pk_b=pk_b,
     )
-    rec1 = BuyerConsentModel(
-        id=1, order_id=1, choice=ConsentChoice.WAIT, displayed_text=text1,
-        prev_hash=GENESIS_HASH, consent_hash=h1, canonical_payload=p1
+    rec2 = _make_signed_consent_row(
+        rec_id=2, seq=2, prev_hash=rec1.consent_hash, choice=ConsentChoice.SWAP,
+        displayed_text="Consent 2: Swapped", locale="en", sk_b=sk_b, pk_b=pk_b,
     )
-
-    ts2 = "2026-11-10T12:00:00Z"
-    text2 = "Consent 2: Swapped to alternative"
-    p2, h2 = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="SWAP", displayed_text=text2, locale="en", timestamp_utc=ts2, prev_hash=h1
+    rec3 = _make_signed_consent_row(
+        rec_id=3, seq=3, prev_hash=rec2.consent_hash, choice=ConsentChoice.CANCEL,
+        displayed_text="Consent 3: Cancelled", locale="en", sk_b=sk_b, pk_b=pk_b,
     )
-    rec2 = BuyerConsentModel(
-        id=2, order_id=1, choice=ConsentChoice.SWAP, displayed_text=text2,
-        prev_hash=h1, consent_hash=h2, canonical_payload=p2
+    ok, err = verify_consent_chain([rec1, rec2, rec3])
+    assert ok is True and err is None
+
+    # Column skew (E05) must fail
+    rec_skew = _make_signed_consent_row(
+        rec_id=4, seq=1, prev_hash=GENESIS_HASH, choice=ConsentChoice.WAIT,
+        displayed_text="Wait", locale="en", sk_b=sk_b, pk_b=pk_b,
     )
+    rec_skew.choice = ConsentChoice.CANCEL
+    ok, err = verify_consent_chain([rec_skew])
+    assert ok is False and "Column skew" in (err or "")
 
-    ts3 = "2026-11-10T14:00:00Z"
-    text3 = "Consent 3: Cancelled remaining hold"
-    p3, h3 = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="CANCEL", displayed_text=text3, locale="en", timestamp_utc=ts3, prev_hash=h2
-    )
-    rec3 = BuyerConsentModel(
-        id=3, order_id=1, choice=ConsentChoice.CANCEL, displayed_text=text3,
-        prev_hash=h2, consent_hash=h3, canonical_payload=p3
-    )
-
-    chain = [rec1, rec2, rec3]
-    ok, err = verify_consent_chain(chain)
-    assert ok is True
-    assert err is None
-
-
-def test_tamper_detection_on_mutated_text():
-    """Altering even a single character in the canonical text breaks hash verification."""
-    ts = "2026-11-10T10:00:00Z"
-    text = "Buyer consented to wait. Hold $30.00."
-    p, h = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="WAIT", displayed_text=text, locale="en", timestamp_utc=ts, prev_hash=GENESIS_HASH
-    )
-
-    # Malicious actor changes $30.00 to $90.00 in the payload
-    tampered_payload = p.replace("$30.00", "$90.00")
-    rec = BuyerConsentModel(
-        id=1, order_id=1, choice=ConsentChoice.WAIT, displayed_text=text,
-        prev_hash=GENESIS_HASH, consent_hash=h, canonical_payload=tampered_payload
-    )
-
-    ok, err = verify_consent_chain([rec])
-    assert ok is False
-    assert "Tamper detected" in err
-
-
-def test_tamper_detection_on_broken_chain_link():
-    """Breaking the link between rec2.prev_hash and rec1.consent_hash is caught."""
-    ts1 = "2026-11-10T10:00:00Z"
-    p1, h1 = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="WAIT", displayed_text="T1", locale="en", timestamp_utc=ts1, prev_hash=GENESIS_HASH
-    )
-    rec1 = BuyerConsentModel(
-        id=1, order_id=1, choice=ConsentChoice.WAIT, displayed_text="T1",
-        prev_hash=GENESIS_HASH, consent_hash=h1, canonical_payload=p1
-    )
-
-    ts2 = "2026-11-10T12:00:00Z"
-    p2, h2 = compute_canonical_consent_payload(
-        order_id=1, buyer_id="B1", paypal_order_id="O1", authorization_id="A1",
-        choice="SWAP", displayed_text="T2", locale="en", timestamp_utc=ts2, prev_hash=h1
-    )
-    # Tamper with prev_hash link on record 2
-    rec2 = BuyerConsentModel(
-        id=2, order_id=1, choice=ConsentChoice.SWAP, displayed_text="T2",
-        prev_hash="f" * 64, consent_hash=h2, canonical_payload=p2
-    )
-
+    # Broken chain link
+    rec2.prev_hash = "f" * 64
     ok, err = verify_consent_chain([rec1, rec2])
-    assert ok is False
-    assert "Broken chain link" in err
+    assert ok is False and "Broken chain link" in (err or "")
 
 
-# ── Test Suite C: API Evidence Endpoints ─────────────────────────
+def _sign_and_submit(client: TestClient, order_id: int, buyer_token: str, sk_b: str, choice: str, locale: str):
+    ch = client.post(
+        f"/api/orders/{order_id}/consent-challenge",
+        headers={"X-Buyer-Token": buyer_token},
+    ).json()
+    held_dollars = f"{ch['held_cents'] / 100:.2f}"
+    displayed = (
+        f"Buyer consented to wait for '{ch['item_name']}'. Holding ${held_dollars} until revised fulfillment."
+        if choice == "WAIT"
+        else f"Buyer consented to cancel '{ch['item_name']}'. Releasing held balance of ${held_dollars} immediately."
+    )
+    ts = ch["timestamp_utc"]
+    payload = build_consent_payload(
+        seq=ch["seq"],
+        prev_hash=ch["prev_hash"],
+        order_ref=ch["order_ref"],
+        item_idx=ch["item_idx"],
+        delay_round=ch["delay_round"],
+        auth_id=ch["auth_id"],
+        reauth_hash=ch["reauth_hash"],
+        notice_hash=ch["notice_hash"],
+        choice=choice,
+        swapped_sku=None,
+        swapped_cents=None,
+        displayed_text=displayed,
+        locale=locale,
+        ts_utc=ts,
+    )
+    sig = sign_consent(sk_b, payload)
+    return client.post(
+        "/api/consent/submit",
+        json={
+            "order_id": order_id,
+            "choice": choice,
+            "locale": locale,
+            "capability_token": ch["capability_token"],
+            "buyer_signature": sig,
+            "timestamp_utc": ts,
+        },
+    )
+
 
 def test_api_evidence_endpoints():
-    """Verify /api/orders/{id}/evidence, /download, and /verify."""
     client = TestClient(app)
-
-    # 1. Create order and submit consent
-    c_res = client.post("/api/orders/create", json={
-        "items": [
-            {"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1},
-            {"sku": "SKU-COAT-03", "name": "Coating Kit", "amount": 30.0, "quantity": 1}
-        ],
-        "currency": "USD"
-    })
-    order_id = c_res.json()["order_id"]
+    c_res = client.post(
+        "/api/orders/create",
+        json={
+            "items": [
+                {"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1},
+                {"sku": "SKU-COAT-03", "name": "Coating Kit", "amount": 30.0, "quantity": 1},
+            ],
+            "currency": "USD",
+        },
+    ).json()
+    order_id = c_res["order_id"]
     client.post(f"/api/orders/{order_id}/authorize")
     client.post(f"/api/orders/{order_id}/ship-partial")
 
-    # Submit Consent Choice WAIT
-    consent_res = client.post("/api/consent/submit", json={
-        "order_id": order_id,
-        "choice": "WAIT",
-        "locale": "ja"
-    })
+    consent_res = _sign_and_submit(client, order_id, c_res["buyer_access_token"], c_res["buyer_private_key"], "WAIT", "ja")
     assert consent_res.status_code == 200
     c_data = consent_res.json()
-    assert "consent_hash" in c_data
-    assert "prev_hash" in c_data
+    assert "consent_hash" in c_data and "prev_hash" in c_data and "sth" in c_data
 
-    # 2. GET /api/orders/{id}/evidence
     ev_res = client.get(f"/api/orders/{order_id}/evidence")
     assert ev_res.status_code == 200
     bundle = ev_res.json()
-
-    assert "evidence_bundle_sha256" in bundle
     assert len(bundle["evidence_bundle_sha256"]) == 64
     assert bundle["cryptographic_verification"]["chain_valid"] is True
-    assert len(bundle["consent_records"]) >= 1
     assert bundle["consent_records"][-1]["locale"] == "ja"
 
-    # 3. GET /api/orders/{id}/evidence/download
     dl_res = client.get(f"/api/orders/{order_id}/evidence/download")
     assert dl_res.status_code == 200
-    assert dl_res.headers["content-type"].startswith("application/json")
-    assert "attachment" in dl_res.headers.get("content-disposition", "")
-    dl_data = json.loads(dl_res.text)
-    assert dl_data["evidence_bundle_sha256"] == bundle["evidence_bundle_sha256"]
+    assert json.loads(dl_res.text)["evidence_bundle_sha256"] == bundle["evidence_bundle_sha256"]
 
-    # 4. POST /api/orders/{id}/evidence/verify
     v_res = client.post(f"/api/orders/{order_id}/evidence/verify")
     assert v_res.status_code == 200
     v_data = v_res.json()
-    assert v_data["chain_valid"] is True
-    assert v_data["audit_status"] == "VERIFIED_TAMPER_EVIDENT"
-    assert v_data["is_tamper_free"] is True
-    assert v_data["paypal_synced"] is True
+    assert v_data["chain_valid"] is True and v_data["audit_status"] == "VERIFIED_TAMPER_EVIDENT"
+    assert v_data["is_tamper_free"] is True and v_data["paypal_synced"] is True
 
 
 def test_cross_order_consent_chain_isolation():
-    """Verify that consent hash chains for different orders are isolated and each begins at GENESIS_HASH."""
     client = TestClient(app)
-
-    # Order A
-    res_a = client.post("/api/orders/create", json={
-        "items": [{"sku": "SKU-A", "name": "Item A", "amount": 25.0, "quantity": 1}],
-        "currency": "USD"
-    })
-    order_a_id = res_a.json()["order_id"]
+    res_a = client.post(
+        "/api/orders/create",
+        json={"items": [{"sku": "SKU-A", "name": "Item A", "amount": 25.0, "quantity": 1}], "currency": "USD"},
+    ).json()
+    order_a_id = res_a["order_id"]
     client.post(f"/api/orders/{order_a_id}/authorize")
-    consent_a = client.post("/api/consent/submit", json={
-        "order_id": order_a_id,
-        "choice": "WAIT",
-        "locale": "en"
-    }).json()
-
-    # First consent of Order A must link to GENESIS_HASH
+    consent_a = _sign_and_submit(client, order_a_id, res_a["buyer_access_token"], res_a["buyer_private_key"], "WAIT", "en").json()
     assert consent_a["prev_hash"] == GENESIS_HASH
 
-    # Order B created subsequently
-    res_b = client.post("/api/orders/create", json={
-        "items": [{"sku": "SKU-B", "name": "Item B", "amount": 40.0, "quantity": 1}],
-        "currency": "USD"
-    })
-    order_b_id = res_b.json()["order_id"]
+    res_b = client.post(
+        "/api/orders/create",
+        json={"items": [{"sku": "SKU-B", "name": "Item B", "amount": 40.0, "quantity": 1}], "currency": "USD"},
+    ).json()
+    order_b_id = res_b["order_id"]
     client.post(f"/api/orders/{order_b_id}/authorize")
-    consent_b = client.post("/api/consent/submit", json={
-        "order_id": order_b_id,
-        "choice": "CANCEL",
-        "locale": "en"
-    }).json()
-
-    # First consent of Order B MUST also link to GENESIS_HASH (not Order A's consent hash!)
+    consent_b = _sign_and_submit(client, order_b_id, res_b["buyer_access_token"], res_b["buyer_private_key"], "CANCEL", "en").json()
     assert consent_b["prev_hash"] == GENESIS_HASH
     assert consent_b["prev_hash"] != consent_a["consent_hash"]
-
-

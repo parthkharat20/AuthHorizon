@@ -1,138 +1,133 @@
 """
-Module 4 Tests: HMAC-SHA256 Audit Trail & Red-Team Chaos Simulator
+Module 4 Tests: Split-Link Ed25519 Evidence Integrity & Red-Team Chaos Simulator
 """
 
-import pytest
-import hmac
-import hashlib
-from backend.main import app, get_gateway
-from backend.gateway.mock_gateway import MockPayPalGateway
+from fastapi.testclient import TestClient
 
-# Ensure mock gateway override persists for API tests
+from backend.gateway.mock_gateway import MockPayPalGateway
+from backend.main import app, get_gateway
+from backend.protocol.receipts import (
+    GENESIS_HASH,
+    build_consent_payload,
+    compute_chain_digest,
+    keypair_from_seed,
+    sign_consent,
+    verify_consent,
+)
+
 app.dependency_overrides[get_gateway] = lambda: MockPayPalGateway()
 
 
-def test_hmac_consent_hash_deterministic():
-    """HMAC-SHA256 produces consistent hashes for the same input."""
-    from backend.evidence import compute_hmac_consent_hash
-    payload = '{"choice":"SWAP","order_id":1}'
-    h1 = compute_hmac_consent_hash(payload)
-    h2 = compute_hmac_consent_hash(payload)
-    assert h1 == h2
-    assert len(h1) == 64  # SHA-256 hex digest length
-
-
-def test_hmac_differs_from_plain_sha256():
-    """HMAC-SHA256 produces different hashes than plain SHA-256."""
-    from backend.evidence import compute_hmac_consent_hash
-    payload = '{"choice":"SWAP","order_id":1}'
-    hmac_hash = compute_hmac_consent_hash(payload)
-    plain_hash = hashlib.sha256(payload.encode("utf-8")).hexdigest()
-    assert hmac_hash != plain_hash
-
-
-def test_hmac_verify_valid():
-    """Valid HMAC verification passes."""
-    from backend.evidence import compute_hmac_consent_hash, verify_hmac_consent_hash
-    payload = '{"test":"data"}'
-    h = compute_hmac_consent_hash(payload)
-    assert verify_hmac_consent_hash(payload, h) == True
-
-
-def test_hmac_verify_tampered():
-    """Tampered payload fails HMAC verification."""
-    from backend.evidence import compute_hmac_consent_hash, verify_hmac_consent_hash
-    payload = '{"test":"data"}'
-    h = compute_hmac_consent_hash(payload)
-    assert verify_hmac_consent_hash('{"test":"TAMPERED"}', h) == False
-
-
-def test_hmac_canonical_consent_backward_compatible():
-    """compute_canonical_consent_payload with use_hmac=False still uses plain SHA-256."""
-    from backend.evidence import compute_canonical_consent_payload, GENESIS_HASH
-    _, hash_plain = compute_canonical_consent_payload(
-        order_id=1, buyer_id="TEST", paypal_order_id="PP-1",
-        authorization_id="AUTH-1", choice="WAIT",
-        displayed_text="Test text", locale="en",
-        timestamp_utc="2026-01-01T00:00:00", prev_hash=GENESIS_HASH,
-        use_hmac=False
+def _signed_consent(client: TestClient, order_id: int, buyer_token: str, sk_b: str, choice: str = "WAIT"):
+    ch = client.post(
+        f"/api/orders/{order_id}/consent-challenge",
+        headers={"X-Buyer-Token": buyer_token},
+    ).json()
+    held_dollars = f"{ch['held_cents'] / 100:.2f}"
+    displayed = f"Buyer consented to wait for '{ch['item_name']}'. Holding ${held_dollars} until revised fulfillment."
+    ts = ch["timestamp_utc"]
+    payload = build_consent_payload(
+        seq=ch["seq"],
+        prev_hash=ch["prev_hash"],
+        order_ref=ch["order_ref"],
+        item_idx=ch["item_idx"],
+        delay_round=ch["delay_round"],
+        auth_id=ch["auth_id"],
+        reauth_hash=ch["reauth_hash"],
+        notice_hash=ch["notice_hash"],
+        choice=choice,
+        swapped_sku=None,
+        swapped_cents=None,
+        displayed_text=displayed,
+        locale="en",
+        ts_utc=ts,
     )
-    _, hash_hmac = compute_canonical_consent_payload(
-        order_id=1, buyer_id="TEST", paypal_order_id="PP-1",
-        authorization_id="AUTH-1", choice="WAIT",
-        displayed_text="Test text", locale="en",
-        timestamp_utc="2026-01-01T00:00:00", prev_hash=GENESIS_HASH,
-        use_hmac=True
+    sig = sign_consent(sk_b, payload)
+    return client.post(
+        "/api/consent/submit",
+        json={
+            "order_id": order_id,
+            "choice": choice,
+            "locale": "en",
+            "capability_token": ch["capability_token"],
+            "buyer_signature": sig,
+            "timestamp_utc": ts,
+        },
     )
-    assert hash_plain != hash_hmac  # Different algorithms
-    assert len(hash_plain) == 64
-    assert len(hash_hmac) == 64
+
+
+def test_ed25519_consent_signatures_are_unforgeable():
+    """Ed25519 consent signatures verify for authentic buyer key and fail on tamper or wrong key."""
+    sk_b, pk_b = keypair_from_seed("m4-buyer")
+    _, pk_attacker = keypair_from_seed("m4-attacker")
+    payload = build_consent_payload(
+        seq=1,
+        prev_hash=GENESIS_HASH,
+        order_ref="ORD-M4",
+        item_idx=0,
+        delay_round=1,
+        auth_id="AUTH-M4",
+        reauth_hash="a" * 64,
+        notice_hash="b" * 64,
+        choice="SWAP",
+        swapped_sku="SKU-SWAP-02",
+        swapped_cents=2800,
+        displayed_text="Buyer swapped item",
+        locale="en",
+        ts_utc="2026-12-01T00:00:00Z",
+    )
+    sig = sign_consent(sk_b, payload)
+    assert verify_consent(pk_b, payload, sig) is True
+    assert verify_consent(pk_attacker, payload, sig) is False
+    assert verify_consent(pk_b, {**payload, "choice": "CANCEL"}, sig) is False
+
+    h1 = compute_chain_digest(GENESIS_HASH, payload, sig)
+    h2 = compute_chain_digest(GENESIS_HASH, {**payload, "displayed_text": "tampered"}, sig)
+    assert len(h1) == 64 and h1 != h2
 
 
 def test_chaos_tamper_simulation_endpoint(setup_test_db):
-    """Test the chaos tamper simulation endpoint."""
-    from fastapi.testclient import TestClient
-    
     client = TestClient(app)
-    # Create order, authorize, ship, submit consent
-    create_res = client.post("/api/orders/create", json={
-        "items": [
-            {"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1},
-            {"sku": "SKU-PUMP-02", "name": "Pump", "amount": 30.0, "quantity": 1},
-        ],
-        "currency": "USD"
-    })
-    order_id = create_res.json()["order_id"]
+    c_res = client.post(
+        "/api/orders/create",
+        json={
+            "items": [
+                {"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1},
+                {"sku": "SKU-PUMP-02", "name": "Pump", "amount": 30.0, "quantity": 1},
+            ],
+            "currency": "USD",
+        },
+    ).json()
+    order_id = c_res["order_id"]
     client.post(f"/api/orders/{order_id}/authorize")
     client.post(f"/api/orders/{order_id}/ship-partial")
-    
-    # Submit consent to create a consent record
-    client.post("/api/consent/submit", json={
-        "order_id": order_id,
-        "choice": "WAIT",
-        "locale": "en"
-    })
-    
-    # Run chaos simulation
+
+    s_res = _signed_consent(client, order_id, c_res["buyer_access_token"], c_res["buyer_private_key"])
+    assert s_res.status_code == 200
+
     chaos_res = client.post(f"/api/chaos/simulate-tamper/{order_id}")
     assert chaos_res.status_code == 200
     data = chaos_res.json()
-    assert data["tamper_detected"] == True
+    assert data["tamper_detected"] is True
+    assert data["ed25519_sig_valid_on_tamper"] is False
     assert "TAMPER DETECTED" in data["verdict"]
     assert data["simulation"] == "CONSENT_TAMPER"
 
 
 def test_chaos_chain_break_endpoint(setup_test_db):
-    """Test the chaos chain break simulation endpoint."""
-    from fastapi.testclient import TestClient
-    
     client = TestClient(app)
-    # Create order with 2 consent records
-    create_res = client.post("/api/orders/create", json={
-        "items": [
-            {"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1},
-        ],
-        "currency": "USD"
-    })
-    order_id = create_res.json()["order_id"]
+    c_res = client.post(
+        "/api/orders/create",
+        json={"items": [{"sku": "SKU-BEAR-01", "name": "Bearings", "amount": 30.0, "quantity": 1}], "currency": "USD"},
+    ).json()
+    order_id = c_res["order_id"]
     client.post(f"/api/orders/{order_id}/authorize")
-    
-    # Submit two consents
-    client.post("/api/consent/submit", json={
-        "order_id": order_id,
-        "choice": "WAIT",
-        "locale": "en"
-    })
-    client.post("/api/consent/submit", json={
-        "order_id": order_id,
-        "choice": "WAIT",
-        "locale": "en"
-    })
-    
-    # Run chain break simulation
+
+    assert _signed_consent(client, order_id, c_res["buyer_access_token"], c_res["buyer_private_key"]).status_code == 200
+    assert _signed_consent(client, order_id, c_res["buyer_access_token"], c_res["buyer_private_key"]).status_code == 200
+
     break_res = client.post(f"/api/chaos/simulate-chain-break/{order_id}")
     assert break_res.status_code == 200
     data = break_res.json()
-    assert data["chain_break_detected"] == True
+    assert data["chain_break_detected"] is True
     assert "CHAIN BREAK DETECTED" in data["verdict"]
-

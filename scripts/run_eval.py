@@ -48,6 +48,11 @@ class SpyPayPalGateway(PayPalGatewayInterface):
         self.calls.append("capture_authorization")
         raise AssertionError("Financial Safety Gate Violation: capture_authorization was invoked during AI eval!")
 
+    def reauthorize_authorization(self, *args, **kwargs):
+        self.call_count += 1
+        self.calls.append("reauthorize_authorization")
+        raise AssertionError("Financial Safety Gate Violation: reauthorize_authorization was invoked during AI eval!")
+
     def void_authorization(self, *args, **kwargs):
         self.call_count += 1
         self.calls.append("void_authorization")

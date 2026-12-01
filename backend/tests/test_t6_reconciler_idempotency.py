@@ -37,8 +37,8 @@ def test_mock_gateway_idempotency_cache_replay():
     order = gw.create_order(items=items, total_amount=90.0, request_id="test-req-ord-1")
     auth = gw.authorize_order(order["id"], "test-req-auth-1")
     auth_id = auth["id"]
-    initial_remaining = auth["remaining_amount"]
-    assert initial_remaining == 90.0
+    assert "remaining_amount" not in auth
+    assert auth["amount"]["value"] == "90.00"
 
     # First capture of $60.00
     req_id = f"test-req-cap-{uuid.uuid4().hex[:8]}"
@@ -50,8 +50,7 @@ def test_mock_gateway_idempotency_cache_replay():
         note="First capture"
     )
     assert cap1["amount"]["value"] == "60.00"
-    assert auth["remaining_amount"] == 30.0
-    assert auth["captured_amount"] == 60.0
+    assert gw.get_authorized_capture_sum_cents(auth_id) == 6000
 
     # Second duplicate capture with identical request_id (double-click simulation)
     cap2 = gw.capture_authorization(
@@ -64,8 +63,7 @@ def test_mock_gateway_idempotency_cache_replay():
 
     # Must return exact same capture ID and must NOT deduct hold balance again
     assert cap2["id"] == cap1["id"]
-    assert auth["remaining_amount"] == 30.0
-    assert auth["captured_amount"] == 60.0
+    assert gw.get_authorized_capture_sum_cents(auth_id) == 6000
 
 
 def test_reconciler_catches_ghost_capture_and_mismatch():

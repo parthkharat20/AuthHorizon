@@ -51,6 +51,11 @@ class SpyPayPalGateway(PayPalGatewayInterface):
         self.calls.append("capture_authorization")
         raise AssertionError("Spy Gateway: capture_authorization was unexpectedly invoked!")
 
+    def reauthorize_authorization(self, *args, **kwargs):
+        self.call_count += 1
+        self.calls.append("reauthorize_authorization")
+        raise AssertionError("Spy Gateway: reauthorize_authorization was unexpectedly invoked!")
+
     def void_authorization(self, *args, **kwargs):
         self.call_count += 1
         self.calls.append("void_authorization")

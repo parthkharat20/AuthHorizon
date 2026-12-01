@@ -1,0 +1,102 @@
+{
+  "target_ref": "v0-hackathon",
+  "target_commit": "500afadab0f31f708a3133640d135dc4056c25ef",
+  "executed_at_utc": "2026-12-01T10:55:48.473115+00:00",
+  "suite_path": "tests/exploits/test_baseline_exploits.py",
+  "pytest_exit_code": 0,
+  "summary": {
+    "total_exploits": 10,
+    "exploited": 10,
+    "blocked": 0,
+    "errors": 0,
+    "skipped": 0,
+    "exploit_success_rate_pct": 100.0,
+    "defense_rejection_rate_pct": 0.0
+  },
+  "cases": [
+    {
+      "exploit": "test_exploit_01_unauthenticated_cross_order_consent",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.034,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_02_hardcoded_verified_identity",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.01,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_03_hash_chain_algorithm_downgrade",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.0,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_04_hash_chain_blank_field_skip",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.0,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_05_db_column_mutation_undetected",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.0,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_06_reconciler_ignores_remaining_balance",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.0,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_07_swap_and_ship_partial_ignore_reconciler_failure",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.018,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_08_illegal_state_transitions",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.026,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_09_float_precision_and_cent_slop",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.003,
+      "detail": "Exploit succeeded against target implementation."
+    },
+    {
+      "exploit": "test_exploit_10_spa_path_traversal",
+      "status": "EXPLOITED",
+      "duration_seconds": 0.006,
+      "detail": "Exploit succeeded against target implementation."
+    }
+  ],
+  "stdout_tail": [
+    "============================= test session starts ==============================",
+    "platform darwin -- Python 3.13.4, pytest-9.2.0, pluggy-1.7.0 -- /Users/parthkharat/Desktop/ETH/AuthHorizon/.venv/bin/python3.13",
+    "cachedir: .pytest_cache",
+    "hypothesis profile 'default'",
+    "rootdir: /var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree",
+    "configfile: pytest.ini",
+    "plugins: hypothesis-6.170.27, anyio-4.16.0",
+    "collecting ... collected 10 items",
+    "",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_01_unauthenticated_cross_order_consent PASSED [ 10%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_02_hardcoded_verified_identity PASSED [ 20%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_03_hash_chain_algorithm_downgrade PASSED [ 30%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_04_hash_chain_blank_field_skip PASSED [ 40%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_05_db_column_mutation_undetected PASSED [ 50%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_06_reconciler_ignores_remaining_balance PASSED [ 60%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_07_swap_and_ship_partial_ignore_reconciler_failure PASSED [ 70%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_08_illegal_state_transitions PASSED [ 80%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_09_float_precision_and_cent_slop PASSED [ 90%]",
+    "../../../../../../../../var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/worktree/tests/exploits/test_baseline_exploits.py::test_exploit_10_spa_path_traversal PASSED [100%]",
+    "",
+    "- generated xml file: /var/folders/1k/r5dxl__50y18yx0mx3j244m00000gn/T/ah_eval_wt_xn2e2n80/junit.xml -",
+    "============================== 10 passed in 0.60s =============================="
+  ]
+}

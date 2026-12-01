@@ -396,9 +396,9 @@ def authorize_order(
     order_id: int,
     req: Optional[AuthorizeOrderRequest] = None,
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Authorize checkout hold once from CREATED/APPROVED; strictly blocks terminal states."""
-    coordinator = get_coordinator()
     request_id = str(uuid.uuid4())
     captured_order_ref: Dict[str, Any] = {}
 
@@ -572,9 +572,9 @@ def ship_partial_in_stock(
     order_id: int,
     req: Optional[ShipPartialRequest] = None,
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Fail-closed partial capture of in-stock items inside SplitPhaseCoordinator."""
-    coordinator = get_coordinator()
     request_id = (req.idempotency_key if req and req.idempotency_key else None) or str(uuid.uuid4())
     ctx: Dict[str, Any] = {}
 
@@ -588,6 +588,8 @@ def ship_partial_in_stock(
                 if it.sku in req.shipped_skus and it.status not in (LineItemStatus.SHIPPED, LineItemStatus.CANCELLED)
             ]
         else:
+            if order.status != OrderStatus.AUTHORIZED:
+                raise IntentConflictError(409, f"Implicit ship-partial only valid from AUTHORIZED (current: {order.status.value})")
             in_stock = [it for it in order.line_items if it.status == LineItemStatus.IN_STOCK and not it.is_delayed]
             if len(in_stock) == len(order.line_items) and len(in_stock) > 1:
                 in_stock = in_stock[:-1]
@@ -635,7 +637,7 @@ def ship_partial_in_stock(
         raise HTTPException(status_code=exc.status_code, detail=exc.detail)
 
     if intent.state == GatewayIntentState.SETTLED:
-        with SessionLocal() as db:
+        with coordinator.session_factory() as db:
             order = db.query(OrderModel).filter(OrderModel.id == order_id).first()
             return {
                 "order_id": order_id,
@@ -738,9 +740,9 @@ def reauthorize_order_hold(
     order_id: int,
     req: Optional[ReauthorizeRequest] = None,
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Rotate expired/honor-window authorization handle cleanly and extend monotonic P2 chain."""
-    coordinator = get_coordinator()
     request_id = (req.idempotency_key if req and req.idempotency_key else None) or str(uuid.uuid4())
     ctx: Dict[str, Any] = {}
 
@@ -1153,6 +1155,7 @@ def issue_consent_challenge(
 def submit_buyer_consent(
     req: ConsentSubmitRequest,
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Verify capability nonce + Ed25519 signature, settle atomically, and return bilateral STH_k."""
     if not req.capability_token:
@@ -1160,7 +1163,6 @@ def submit_buyer_consent(
     if not req.buyer_signature or not req.timestamp_utc:
         raise HTTPException(status_code=403, detail="Missing buyer Ed25519 signature or timestamp_utc")
 
-    coordinator = get_coordinator()
     token_hash = _sha256_hex(req.capability_token)
     request_id = str(uuid.uuid4())
     ctx: Dict[str, Any] = {}
@@ -1467,9 +1469,9 @@ def submit_buyer_consent(
 def fulfill_delayed_item(
     order_id: int,
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Capture remaining held funds when delayed items ship, enforcing FTC Tier-2 opt-in & reconciliation."""
-    coordinator = get_coordinator()
     request_id = str(uuid.uuid4())
     ctx: Dict[str, Any] = {}
 
@@ -1612,9 +1614,10 @@ def evaluate_ftc_deadline(
     order_id: int,
     current_date: date = Depends(get_current_date),
     gateway: PayPalGatewayInterface = Depends(get_gateway),
+    coordinator: SplitPhaseCoordinator = Depends(get_coordinator),
 ):
     """Evaluate FTC 16 CFR Part 435 deadline: Tier-1 silent continuation vs Tier-2 mandatory auto-void."""
-    with SessionLocal() as db:
+    with coordinator.session_factory() as db:
         order = db.query(OrderModel).filter(OrderModel.id == order_id).first()
         if not order:
             raise HTTPException(status_code=404, detail="Order not found")
@@ -1652,7 +1655,6 @@ def evaluate_ftc_deadline(
             return {"order_id": order.id, "action": "OPT_OUT_CONTINUED", "reason": code}
 
     # Tier 2 deadline elapsed without explicit opt-in -> mandatory void via SplitPhaseCoordinator
-    coordinator = get_coordinator()
     request_id = str(uuid.uuid4())
     ctx: Dict[str, Any] = {}
 
@@ -1756,12 +1758,16 @@ def recover_unknown_intents(
             intent.state = GatewayIntentState.SETTLED
         else:
             intent.state = GatewayIntentState.ABORTED
-        assert_monetary_conservation(
-            int(order.total_cents),
-            int(order.captured_cents),
-            int(order.held_cents),
-            int(order.voided_cents),
-        )
+        if order.status == OrderStatus.CREATED:
+            if int(order.captured_cents) != 0 or int(order.held_cents) != 0 or int(order.voided_cents) != 0:
+                raise HTTPException(status_code=500, detail="CREATED order corrupted non-zero monetary ledger balances")
+        else:
+            assert_monetary_conservation(
+                int(order.total_cents),
+                int(order.captured_cents),
+                int(order.held_cents),
+                int(order.voided_cents),
+            )
         resolved.append({"intent_id": intent.intent_id, "new_state": intent.state.value, "gateway_status": live_status})
 
     db.commit()

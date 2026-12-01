@@ -9,8 +9,9 @@ latency/contention ablation benchmarks.
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import threading
 import time
-from typing import Any, Callable, Dict, Iterator, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 import uuid
 
 from sqlalchemy import text
@@ -31,7 +32,10 @@ class IntentConflictError(Exception):
 
 
 @contextmanager
-def short_immediate_tx(db: Session) -> Iterator[Session]:
+def short_immediate_tx(
+    db: Session,
+    on_lock_release: Optional[Callable[[float], None]] = None,
+) -> Iterator[Session]:
     """Acquire SQLite BEGIN IMMEDIATE briefly and commit/rollback cleanly."""
     if db.in_transaction():
         db.commit()
@@ -39,12 +43,16 @@ def short_immediate_tx(db: Session) -> Iterator[Session]:
     is_sqlite = bind is not None and bind.dialect.name == "sqlite"
     if is_sqlite:
         db.execute(text("BEGIN IMMEDIATE"))
+    t_acquired = time.perf_counter()
     try:
         yield db
         db.commit()
     except Exception:
         db.rollback()
         raise
+    finally:
+        if on_lock_release is not None:
+            on_lock_release((time.perf_counter() - t_acquired) * 1000.0)
 
 
 def compute_intent_payload_hash(action: str, params: Dict[str, Any]) -> str:
@@ -64,6 +72,12 @@ class SplitPhaseCoordinator:
             raise ValueError(f"Unsupported locking_mode: {locking_mode!r}")
         self.session_factory = session_factory
         self.locking_mode = locking_mode
+        self._sample_lock = threading.Lock()
+        self.lock_hold_samples_ms: List[float] = []
+
+    def _record_lock_hold(self, elapsed_ms: float) -> None:
+        with self._sample_lock:
+            self.lock_hold_samples_ms.append(round(elapsed_ms, 3))
 
     def reserve_intent(
         self,
@@ -73,67 +87,102 @@ class SplitPhaseCoordinator:
         amount_cents: int,
         params: Dict[str, Any],
         idempotency_key: str,
-        validate_fn: Callable[[Session, OrderModel], None],
+        validate_fn: Callable[[Session, OrderModel], Any],
     ) -> GatewayIntentModel:
         """Phase A: Acquire short BEGIN IMMEDIATE lock, validate invariants, and reserve PENDING intent."""
         payload_hash = compute_intent_payload_hash(action, params)
+        if self.locking_mode == "coarse_blocking":
+            deferred = GatewayIntentModel(
+                intent_id=f"INT-{uuid.uuid4().hex[:16].upper()}",
+                order_id=order_id,
+                action=action,
+                amount_cents=int(amount_cents),
+                payload_sha256=payload_hash,
+                idempotency_key=idempotency_key,
+                state=GatewayIntentState.PENDING,
+            )
+            object.__setattr__(deferred, "_coarse_validate_fn", validate_fn)
+            return deferred
+
         with self.session_factory() as db:
-            with short_immediate_tx(db):
-                order = db.query(OrderModel).filter(OrderModel.id == order_id).first()
-                if not order:
-                    raise IntentConflictError(404, "Order not found")
-
-                existing_key = (
-                    db.query(GatewayIntentModel)
-                    .filter(GatewayIntentModel.idempotency_key == idempotency_key)
-                    .first()
-                )
-                if existing_key:
-                    if existing_key.payload_sha256 != payload_hash:
-                        raise IntentConflictError(
-                            409,
-                            f"Idempotency key '{idempotency_key}' reused with conflicting payload",
-                        )
-                    if existing_key.state == GatewayIntentState.SETTLED:
-                        db.expunge(existing_key)
-                        return existing_key
-                    raise IntentConflictError(
-                        409,
-                        f"Existing intent {existing_key.intent_id} already in state {existing_key.state.value}",
-                    )
-
-                in_flight = (
-                    db.query(GatewayIntentModel)
-                    .filter(
-                        GatewayIntentModel.order_id == order_id,
-                        GatewayIntentModel.state.in_(
-                            [GatewayIntentState.PENDING, GatewayIntentState.UNKNOWN]
-                        ),
-                    )
-                    .first()
-                )
-                if in_flight:
-                    raise IntentConflictError(
-                        409,
-                        f"Order {order_id} locked by unresolved gateway intent {in_flight.intent_id} ({in_flight.state.value})",
-                    )
-
-                resolved_cents = validate_fn(db, order)
-                final_amount_cents = int(amount_cents if resolved_cents is None else resolved_cents)
-
-                intent = GatewayIntentModel(
-                    intent_id=f"INT-{uuid.uuid4().hex[:16].upper()}",
+            with short_immediate_tx(db, self._record_lock_hold):
+                intent = self._create_intent_in_tx(
+                    db=db,
                     order_id=order_id,
                     action=action,
-                    amount_cents=final_amount_cents,
-                    payload_sha256=payload_hash,
+                    amount_cents=amount_cents,
+                    payload_hash=payload_hash,
                     idempotency_key=idempotency_key,
-                    state=GatewayIntentState.PENDING,
+                    validate_fn=validate_fn,
                 )
-                db.add(intent)
-                db.flush()
                 db.expunge(intent)
                 return intent
+
+    def _create_intent_in_tx(
+        self,
+        *,
+        db: Session,
+        order_id: int,
+        action: str,
+        amount_cents: int,
+        payload_hash: str,
+        idempotency_key: str,
+        validate_fn: Optional[Callable[[Session, OrderModel], Any]],
+    ) -> GatewayIntentModel:
+        order = db.query(OrderModel).filter(OrderModel.id == order_id).first()
+        if not order:
+            raise IntentConflictError(404, "Order not found")
+
+        existing_key = (
+            db.query(GatewayIntentModel)
+            .filter(GatewayIntentModel.idempotency_key == idempotency_key)
+            .first()
+        )
+        if existing_key:
+            if existing_key.payload_sha256 != payload_hash:
+                raise IntentConflictError(
+                    409,
+                    f"Idempotency key '{idempotency_key}' reused with conflicting payload",
+                )
+            if existing_key.state == GatewayIntentState.SETTLED:
+                db.expunge(existing_key)
+                return existing_key
+            raise IntentConflictError(
+                409,
+                f"Existing intent {existing_key.intent_id} already in state {existing_key.state.value}",
+            )
+
+        in_flight = (
+            db.query(GatewayIntentModel)
+            .filter(
+                GatewayIntentModel.order_id == order_id,
+                GatewayIntentModel.state.in_(
+                    [GatewayIntentState.PENDING, GatewayIntentState.UNKNOWN]
+                ),
+            )
+            .first()
+        )
+        if in_flight:
+            raise IntentConflictError(
+                409,
+                f"Order {order_id} locked by unresolved gateway intent {in_flight.intent_id} ({in_flight.state.value})",
+            )
+
+        resolved_cents = validate_fn(db, order) if validate_fn is not None else None
+        final_amount_cents = int(amount_cents if resolved_cents is None else resolved_cents)
+
+        intent = GatewayIntentModel(
+            intent_id=f"INT-{uuid.uuid4().hex[:16].upper()}",
+            order_id=order_id,
+            action=action,
+            amount_cents=final_amount_cents,
+            payload_sha256=payload_hash,
+            idempotency_key=idempotency_key,
+            state=GatewayIntentState.PENDING,
+        )
+        db.add(intent)
+        db.flush()
+        return intent
 
     def execute_phase_b_and_settle(
         self,
@@ -171,7 +220,7 @@ class SplitPhaseCoordinator:
 
         # Phase C: Short BEGIN IMMEDIATE commit applying monetary deltas + conservation invariant
         with self.session_factory() as db:
-            with short_immediate_tx(db):
+            with short_immediate_tx(db, self._record_lock_hold):
                 locked_intent = (
                     db.query(GatewayIntentModel)
                     .filter(GatewayIntentModel.intent_id == intent.intent_id)
@@ -202,26 +251,29 @@ class SplitPhaseCoordinator:
         gateway_fn: Callable[[], Dict[str, Any]],
         settle_fn: Callable[[Session, OrderModel, GatewayIntentModel, Dict[str, Any]], Dict[str, Any]],
     ) -> Dict[str, Any]:
-        """Coarse single-lock ablation mode holding BEGIN IMMEDIATE across external RPC latency."""
+        """Coarse single-lock ablation mode holding BEGIN IMMEDIATE across validation, external RPC, and commit."""
         with self.session_factory() as db:
-            with short_immediate_tx(db):
-                locked_intent = (
-                    db.query(GatewayIntentModel)
-                    .filter(GatewayIntentModel.intent_id == intent.intent_id)
-                    .first()
+            with short_immediate_tx(db, self._record_lock_hold):
+                validate_fn = getattr(intent, "_coarse_validate_fn", None)
+                locked_intent = self._create_intent_in_tx(
+                    db=db,
+                    order_id=intent.order_id,
+                    action=intent.action,
+                    amount_cents=intent.amount_cents,
+                    payload_hash=intent.payload_sha256,
+                    idempotency_key=intent.idempotency_key,
+                    validate_fn=validate_fn,
                 )
                 order = db.query(OrderModel).filter(OrderModel.id == intent.order_id).first()
                 try:
                     rpc_result = gateway_fn()
                 except TimeoutError as exc:
-                    if locked_intent:
-                        locked_intent.state = GatewayIntentState.UNKNOWN
-                        locked_intent.error_message = str(exc)
+                    locked_intent.state = GatewayIntentState.UNKNOWN
+                    locked_intent.error_message = str(exc)
                     raise IntentConflictError(504, str(exc)) from exc
                 except Exception as exc:
-                    if locked_intent:
-                        locked_intent.state = GatewayIntentState.ABORTED
-                        locked_intent.error_message = str(exc)
+                    locked_intent.state = GatewayIntentState.ABORTED
+                    locked_intent.error_message = str(exc)
                     raise IntentConflictError(502, str(exc)) from exc
 
                 response = settle_fn(db, order, locked_intent, rpc_result)
@@ -231,17 +283,16 @@ class SplitPhaseCoordinator:
                     int(order.held_cents),
                     int(order.voided_cents),
                 )
-                if locked_intent:
-                    locked_intent.state = GatewayIntentState.SETTLED
-                    locked_intent.paypal_resource_id = str(
-                        rpc_result.get("resource_id") or rpc_result.get("id") or ""
-                    )
-                    locked_intent.updated_at = datetime.now(timezone.utc)
+                locked_intent.state = GatewayIntentState.SETTLED
+                locked_intent.paypal_resource_id = str(
+                    rpc_result.get("resource_id") or rpc_result.get("id") or ""
+                )
+                locked_intent.updated_at = datetime.now(timezone.utc)
                 return response
 
     def _mark_intent_state(self, intent_id: str, state: GatewayIntentState, error_msg: str) -> None:
         with self.session_factory() as db:
-            with short_immediate_tx(db):
+            with short_immediate_tx(db, self._record_lock_hold):
                 rec = (
                     db.query(GatewayIntentModel)
                     .filter(GatewayIntentModel.intent_id == intent_id)

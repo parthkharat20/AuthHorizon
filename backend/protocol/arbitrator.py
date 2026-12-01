@@ -308,7 +308,15 @@ def verify_dispute_bundle(
                 for nh, np in notice_hashes.items()
                 if cap_item_idx is None or np.get("item_idx") == cap_item_idx
             ]
+            # Evaluate the latest notice per item_idx (higher delay_round supersedes prior notices)
+            latest_by_item: Dict[int, tuple[str, Dict[str, Any]]] = {}
             for nh, np in matching_notices:
+                idx_key = int(np["item_idx"])
+                cur = latest_by_item.get(idx_key)
+                if cur is None or int(np["delay_round"]) >= int(cur[1]["delay_round"]):
+                    latest_by_item[idx_key] = (nh, np)
+
+            for nh, np in latest_by_item.values():
                 tier = classify_ftc_tier(
                     int(np["delay_round"]),
                     int(np["delay_days"]),
@@ -322,7 +330,7 @@ def verify_dispute_bundle(
                     if not has_optin:
                         return _fail(
                             "FTC_TIER2_MISSING_OPT_IN",
-                            f"Tier-2 delay capture missing explicit WAIT/SWAP buyer signature for notice {nh[:12]}",
+                            f"Tier-2 delay capture missing explicit WAIT/SWAP buyer signature for active notice {nh[:12]}",
                             checked_consents=len(consents),
                         )
 

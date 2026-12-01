@@ -96,10 +96,11 @@ def main() -> None:
         },
     }
 
-    out_path = ROOT / args.output
+    raw_out = Path(args.output)
+    out_path = raw_out if raw_out.is_absolute() else (ROOT / raw_out)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
-    print(f"Saved: {out_path.relative_to(ROOT)}")
+    print(f"Saved: {out_path}")
     for label, block in (("naive", naive_res), ("split_link", split_link_res)):
         print(f"Tamarin [{label}] wf_ok={block['wellformedness_passed']} time={block['tamarin_processing_seconds']}s")
         for lem in block["lemmas"]:

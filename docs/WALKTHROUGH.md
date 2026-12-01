@@ -68,3 +68,37 @@ tamarin-prover --prove formal/sanity_tamarin.spthy
 ### What Could Still Go Wrong Next
 * Bounded `Z3` (`STEPS=6`) proves safety only up to 6 transitions; full Dolev-Yao symbolic verification in Tamarin (`.spthy` rules for `Baseline-CaaS` vs `Split-Link` on Day 2–3) is still pending.
 * Production FastAPI code (`backend/`) still reflects `v0-hackathon` vulnerability behavior until Days 4–5 implementation.
+
+---
+
+## Day 2–3 (CHECKPOINT 2): Tamarin Dolev-Yao Verification & Spec Refinement
+
+### What Changed on Day 2–3
+1. **Unbounded Symbolic Baseline Model (`formal/naive_split_capture.spthy`):** Modeled standard Commerce-as-a-Service (`CaaS`) split-capture in **Tamarin Prover 1.12.0** (`1.16s` analysis time, `wellformedness_passed=true`). Tamarin proves normal execution (`exec_baseline_capture`, `8` steps) and automatically finds concrete counterexample traces violating `P1` (`7` steps), `P2` (`16` steps), `P3` (`5` steps), and `P4` (`6` steps).
+2. **Hardened `Split-Link` Symbolic Model (`formal/split_link.spthy`):** Modeled buyer-signed Merkle cart commitments (`AuthCommit`), single-use Epoch-0 `/reauthorize` chaining (`h_reauth1 = h(<'REAUTH', h_reauth0, auth0, ~auth1>)`), explicit Tier-1 (`<=30d` opt-out) vs. Tier-2 (`>30d`/Round-2 mandatory opt-in) state branches, and counter-signed buyer witness checkpoints (`STH_k`) verified by `Arbitrate_Dispute`.
+3. **Real Protocol Flaw & Modeling Challenge Discovered During Verification:**
+   * **Specification bug (PKI role-key confusion):** Our initial Tamarin model used a single shared `!Ltk($Agent, ~sk)` fact. Tamarin falsified `P1_delegated_dynamic_linking` and `P3_ftc_tier2_optin_required` in `16` steps via `Reveal_Merchant_Key($M)` because the adversary could instantiate buyer and merchant as the same principal (`$B = $M`). Separating registration into disjoint `Register_Buyer_Key` and `Register_Merchant_Key` domains—and adding an explicit $pk_B \neq pk_M$ check to [`docs/PROTOCOL_SPEC.md`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/docs/PROTOCOL_SPEC.md#L52)—eliminates this attack across all traces.
+   * **Proof convergence optimization:** Replacing cyclic linear `PSP_ActiveAuth` backward self-loops with persistent `!AuthHandle` facts plus a linear single-use `AuthEpoch0_Open` token and `RetiredAuthCannotBeUsed` temporal restriction eliminated chain-constraint explosion and brought full proof runtime to `16.85s`.
+4. **Archived Formal Verification Report & Tests:**
+   * Built [`scripts/run_formal_checks.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/scripts/run_formal_checks.py) and archived combined Tamarin + Z3 evidence in [`results/formal_verification.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/formal_verification.json).
+   * Added regression suite [`tests/formal/test_formal_models.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/tests/formal/test_formal_models.py) (integrated via `pytest.ini` alongside `backend/tests`).
+
+### Verified Formal Verification Results (`results/formal_verification.json`)
+* **Tamarin (`naive_split_capture.spthy`, `1.16s`):** `exec_baseline_capture (exists-trace): verified (8 steps)`; `P1 (7 steps)`, `P2 (16 steps)`, `P3 (5 steps)`, `P4 (6 steps)` all `falsified`.
+* **Tamarin (`split_link.spthy`, `16.85s`):**
+  * Reachability (`exists-trace`): `exec_honest_swap_after_reauth` (`25` steps), `exec_honest_tier1_optout` (`9` steps), `exec_honest_dispute_arbitration` (`13` steps) — all `verified`.
+  * Safety & Non-Equivocation (`all-traces` under `Reveal_Merchant_Key`): `P1_delegated_dynamic_linking` (`111` steps), `P2_reauth_exclusivity` (`11` steps), `P3_ftc_tier2_optin_required` (`77` steps), `P4_bilateral_non_equivocation` (`12` steps) — all `verified`.
+* **Z3 Bounded SMT (`STEPS=6`):** `Baseline-CaaS` produces `5/5 sat` counterexamples (`15.98–45.43 ms`); `Split-Link` proves `5/5 unsat` (`23.45–25.63 ms`).
+
+### How to Run Day 2–3 Formal Checks
+```bash
+# 1. Reproduce full Tamarin + Z3 formal verification JSON report
+.venv/bin/python scripts/run_formal_checks.py --output results/formal_verification.json
+
+# 2. Run fast regression tests (Z3 full + Tamarin sanity proofs & theory wellformedness)
+.venv/bin/pytest tests/formal/ -q
+```
+
+### What Could Still Go Wrong (Pre-Implementation Limitations)
+* Symbolic Tamarin proofs assume ideal Dolev-Yao cryptography (no hash collisions or signature bugs), one active delayed SKU per symbolic trace, and single `/reauthorize` hop (`E0 -> E1`), while `Z3` proves state transitions up to `STEPS=6`.
+* The runnable FastAPI/SQLite codebase (`backend/`) still matches `v0-hackathon` behavior until Days 4–5 implement Ed25519 receipts, integer-cents SQLite schema, `GatewayIntent` phase-locking, and offline dispute arbitration.

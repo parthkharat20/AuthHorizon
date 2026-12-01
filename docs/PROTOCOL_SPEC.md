@@ -1,6 +1,6 @@
 # `Split-Link` Formal Protocol Specification (AuthHorizon v1)
 
-**Status:** Pre-Implementation Formal Specification (`Day 1 — 2 Dec 2026`)  
+**Status:** Formally Verified Specification (`CHECKPOINT 2 — Tamarin & Z3 Verified; pre-runtime implementation`)  
 **Scope:** Multi-stage deferred payment authorization, split-shipment captures, reauthorization chains, and FTC 16 CFR Part 435 buyer consent binding.  
 **Reference Empirical Anchor:** [`evidence/paypal-sandbox-run.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/evidence/paypal-sandbox-run.json) (`PayPal REST v2 Sandbox`).
 
@@ -49,6 +49,8 @@ At checkout authorization (`r = 0`), $B$ inspects the exact cart manifest and si
 $$\text{AuthCommit} = \{\texttt{order\_ref},\; \texttt{auth\_0},\; H_{\text{cart}},\; \texttt{total\_cents},\; \texttt{promised\_ship\_ts},\; pk_B,\; pk_M\}$$
 $$\sigma_{B,\text{init}} = \text{Sign}(sk_B,\; H(\texttt{"SPLITLINK\_INIT\_V1"} \parallel \text{Canonical}(\text{AuthCommit})))$$
 
+**PKI Role-Domain Separation Invariant ($pk_B \neq pk_M$):** Buyer keys and merchant keys MUST belong to disjoint PKI role domains, and checkout authorization MUST reject any order where $pk_B = pk_M$. During Tamarin verification ([`formal/split_link.spthy`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/formal/split_link.spthy#L18-L35)), sharing a single key registry `!Ltk($Agent, ~sk)` allowed an adversary holding a leaked merchant key (`Reveal_Merchant_Key($M)`) to instantiate `$B = $M` and falsify `P1` and `P3` in `16` steps. Enforcing disjoint registration domains (`Register_Buyer_Key` / `Register_Merchant_Key` in Tamarin and $pk_B \neq pk_M$ validation at runtime) closes this key-confusion attack.
+
 ### 3.2 Reauthorization Lineage Chain (`P2`)
 Let $r \ge 0$ index the authorization epoch:
 $$h_0 = H(\texttt{"SPLITLINK\_REAUTH\_V1"} \parallel \texttt{GENESIS} \parallel \text{auth}_0 \parallel \texttt{total\_cents})$$
@@ -61,7 +63,7 @@ When item $i$ faces fulfillment delay in round $r \in \{1, 2, \dots\}$, $M$ emit
 $$N_{i,r} = \{\texttt{order\_ref},\; \texttt{item\_idx}: i,\; \texttt{round}: r,\; \texttt{promised\_ts},\; \texttt{noticed\_ts},\; \texttt{delay\_days},\; \texttt{is\_definite},\; \texttt{deadline\_ts},\; \text{auth}_r,\; h_r\}$$
 $$\sigma_{M,N} = \text{Sign}(sk_M,\; H(\texttt{"SPLITLINK\_NOTICE\_V1"} \parallel \text{Canonical}(N_{i,r})))$$
 
-Notice validity requires $\texttt{noticed\_ts} \le \texttt{promised\_ts}$ and $\texttt{deadline\_ts} > \texttt{noticed\_ts}$. Two mutually exclusive legal regimes govern item $i$:
+Notice validity requires item $i$ not to be in any terminal/settled state ($\texttt{status}_i \notin \{\texttt{SHIPPED}, \texttt{CANCELLED}\}$, nor order in $\{\texttt{COMPLETED}, \texttt{VOIDED}\}$), $\texttt{noticed\_ts} \le \texttt{promised\_ts}$, and $\texttt{deadline\_ts} > \texttt{noticed\_ts}$. *(In bounded `Z3` checking, omitting this non-settled guard permitted post-capture notices/reauthorizations to desynchronize round metadata and falsify `P1–P3`.)* Two mutually exclusive legal regimes govern item $i$:
 * **Tier 1 (`OPT_OUT_ELIGIBLE`):** $\texttt{round} = 1 \;\land\; \texttt{is\_definite} = \texttt{True} \;\land\; 1 \le \texttt{delay\_days} \le 30$. Permits buyer response $\in \{\texttt{WAIT}, \texttt{SWAP}, \texttt{CANCEL}\}$, **or** automatic opt-out continuation (`OPT_OUT_EXPIRED`) only when server clock $t_{\text{now}} \ge \texttt{deadline\_ts}$ and no `CANCEL` was recorded.
 * **Tier 2 (`OPT_IN_MANDATORY`):** $\texttt{round} \ge 2 \;\lor\; \texttt{is\_definite} = \texttt{False} \;\lor\; \texttt{delay\_days} > 30$. Silence/expiration **must never** authorize hold continuation or capture; reaching $t_{\text{now}} \ge \texttt{deadline\_ts}$ without explicit buyer signature forces automatic unshipped cancellation (`AUTO_VOID_UNSHIPPED`).
 
@@ -114,5 +116,5 @@ These exact properties define the formal lemmas checked in **`formal/`** (Tamari
 
 | Layer | Baseline Subject | `Split-Link` Treatment |
 | :--- | :--- | :--- |
-| **Symbolic Protocol** | Standard CaaS split-capture (currency cap only at $P$, no Merkle cart, unlinked `/reauthorize`, boolean opt-out, server-only log). | Formal attack traces found automatically in Tamarin/Z3 vs. verified `Split-Link` safety lemmas (`P1–P4`). |
-| **Executable Code** | Frozen tag `v0-hackathon` (`10/10` exploited in [`results/baseline.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/baseline.json)). | FastAPI + SQLite `Split-Link` implementation achieving `0/10` on baseline exploits + zero violations across `Hypothesis` model-to-code conformance (`300` episodes × `25` steps) + `Barrier` concurrency (`2/4/8/16` workers). |
+| **Symbolic Protocol (`formal/`, verified in `results/formal_verification.json`)** | Standard CaaS split-capture (currency cap only at $P$, no Merkle cart, unlinked `/reauthorize`, boolean opt-out, server-only log). | Tamarin `1.12.0`: `naive_split_capture.spthy` verifies reachability (`8` steps, `1.16s`) and falsifies `P1–P4` (`7, 16, 5, 6` steps); `split_link.spthy` verifies `3` honest traces (`25, 9, 13` steps) + `4` safety lemmas (`111, 11, 77, 12` steps, `16.85s`). Z3 `STEPS=6`: `5/5 sat` (`15.98–45.43 ms`) vs. `5/5 unsat` (`23.45–25.63 ms`). |
+| **Executable Code** | Frozen tag `v0-hackathon` (`10/10` exploited in [`results/baseline.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/baseline.json)). | FastAPI + SQLite `Split-Link` implementation achieving `0/10` on baseline exploits + zero violations across `Hypothesis` model-to-code conformance (`300` episodes × `25` steps) + `Barrier` concurrency (`2/4/8/16` workers). *(Pending Day 4+)* |

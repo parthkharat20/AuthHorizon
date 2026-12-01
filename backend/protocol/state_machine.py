@@ -38,7 +38,7 @@ def validate_order_transition(current_status: str, target_status: str) -> None:
 def classify_ftc_tier(delay_round: int, delay_days: int, is_definite: bool) -> str:
     """Classify delay notice under FTC 16 CFR Part 435 two-tier consent rules.
 
-    Tier 1 (OPT_OUT_ELIGIBLE): first delay round, definite date, 1..30 days.
+    Tier 1 (OPT_OUT_ELIGIBLE): initial delay round (round=1), definite date, 1..30 days.
     Tier 2 (OPT_IN_MANDATORY): indefinite delay, >30 days, or secondary round (>=2).
     """
     if delay_round < 1:

@@ -4,7 +4,8 @@ Abstract base class for payment operations (mock and real sandbox).
 """
 
 from abc import ABC, abstractmethod
-from typing import Dict, Any, List
+from typing import Any, Dict, List
+
 
 class PayPalGatewayInterface(ABC):
     @abstractmethod
@@ -18,8 +19,20 @@ class PayPalGatewayInterface(ABC):
         pass
 
     @abstractmethod
-    def capture_authorization(self, auth_id: str, amount: float, final_capture: bool, request_id: str, note: str = "") -> Dict[str, Any]:
+    def capture_authorization(
+        self,
+        auth_id: str,
+        amount: float,
+        final_capture: bool,
+        request_id: str,
+        note: str = "",
+    ) -> Dict[str, Any]:
         """Capture all or part of an authorization."""
+        pass
+
+    @abstractmethod
+    def reauthorize_authorization(self, auth_id: str, amount: float, request_id: str) -> Dict[str, Any]:
+        """Refresh/reauthorize an open authorization after the 3-day honor period."""
         pass
 
     @abstractmethod
@@ -41,4 +54,3 @@ class PayPalGatewayInterface(ABC):
     def verify_webhook_signature(self, headers: Dict[str, str], raw_body: str, webhook_id: str) -> bool:
         """Verify the cryptographic signature of an incoming PayPal webhook."""
         pass
-

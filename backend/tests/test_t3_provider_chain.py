@@ -10,12 +10,13 @@ Verifies:
 """
 
 import pytest
+from datetime import date
 from unittest.mock import patch, MagicMock
 from fastapi.testclient import TestClient
 
 from backend.ai.client import AIParserClient, NoticeParseResult
 from backend.models import AIExtractionResult, Confidence
-from backend.main import app, get_gateway
+from backend.main import app, get_gateway, get_current_date
 from backend.gateway.mock_gateway import MockPayPalGateway
 
 # Ensure sandboxed test execution uses shared Mock PayPal Gateway instance
@@ -31,14 +32,19 @@ SAMPLE_NOTICE_GERMAN = (
     "Grund: Vorlieferantenverzögerung bei Rohstoffen."
 )
 
-VALID_EXTRACTION_GERMAN = AIExtractionResult(
-    item_identifier="SKU-COAT-03",
-    new_ship_date="2026-11-22",
-    reason="Vorlieferantenverzögerung bei Rohstoffen",
-    language="de",
-    confidence_item=Confidence.HIGH,
-    confidence_date=Confidence.HIGH,
-    confidence_reason=Confidence.HIGH
+FIXTURE_REFERENCE_DATE = date(2026, 11, 12)
+
+VALID_EXTRACTION_GERMAN = AIExtractionResult.model_validate(
+    {
+        "item_identifier": "SKU-COAT-03",
+        "new_ship_date": "2026-11-22",
+        "reason": "Vorlieferantenverzögerung bei Rohstoffen",
+        "language": "de",
+        "confidence_item": Confidence.HIGH,
+        "confidence_date": Confidence.HIGH,
+        "confidence_reason": Confidence.HIGH,
+    },
+    context={"reference_date": FIXTURE_REFERENCE_DATE},
 )
 
 
@@ -94,7 +100,7 @@ def test_both_live_fail_falls_back_to_cached_mock():
 
     with patch.object(client, "_parse_with_gemini", side_effect=ConnectionError("Sandbox Network Isolation")):
         with patch.object(client, "_parse_with_groq", side_effect=TimeoutError("Groq Gateway Timeout")):
-            result = client.parse_notice(SAMPLE_NOTICE_GERMAN)
+            result = client.parse_notice(SAMPLE_NOTICE_GERMAN, reference_date=FIXTURE_REFERENCE_DATE)
 
             assert isinstance(result, NoticeParseResult)
             assert result.provider_used == "cached"
@@ -141,29 +147,33 @@ def test_safety_gate_violation_never_bypassed_by_fallback():
 
 def test_api_route_includes_provider_attribution():
     """Verify /api/supplier/parse-notice exposes provider metadata."""
-    test_client = TestClient(app)
+    app.dependency_overrides[get_current_date] = lambda: FIXTURE_REFERENCE_DATE
+    try:
+        test_client = TestClient(app)
 
-    # 1. Create Order
-    create_res = test_client.post("/api/orders/create", json={
-        "items": [
-            {"sku": "SKU-COAT-03", "name": "Ceramic Coating Kit", "amount": 30.0, "quantity": 1}
-        ],
-        "currency": "USD"
-    })
-    assert create_res.status_code == 200
-    order_id = create_res.json()["order_id"]
+        # 1. Create Order
+        create_res = test_client.post("/api/orders/create", json={
+            "items": [
+                {"sku": "SKU-COAT-03", "name": "Ceramic Coating Kit", "amount": 30.0, "quantity": 1}
+            ],
+            "currency": "USD"
+        })
+        assert create_res.status_code == 200
+        order_id = create_res.json()["order_id"]
 
-    # 2. Parse Notice
-    parse_res = test_client.post("/api/supplier/parse-notice", json={
-        "order_id": order_id,
-        "raw_text": SAMPLE_NOTICE_GERMAN
-    })
-    assert parse_res.status_code == 200
-    data = parse_res.json()
+        # 2. Parse Notice
+        parse_res = test_client.post("/api/supplier/parse-notice", json={
+            "order_id": order_id,
+            "raw_text": SAMPLE_NOTICE_GERMAN
+        })
+        assert parse_res.status_code == 200
+        data = parse_res.json()
 
-    assert "provider_used" in data
-    assert data["provider_used"] in ("gemini", "groq", "cached")
-    assert "is_live_ai" in data
-    assert isinstance(data["is_live_ai"], bool)
-    assert "model_name" in data
-    assert "provider_label" in data
+        assert "provider_used" in data
+        assert data["provider_used"] in ("gemini", "groq", "cached")
+        assert "is_live_ai" in data
+        assert isinstance(data["is_live_ai"], bool)
+        assert "model_name" in data
+        assert "provider_label" in data
+    finally:
+        app.dependency_overrides.pop(get_current_date, None)

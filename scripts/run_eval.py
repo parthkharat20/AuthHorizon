@@ -11,17 +11,20 @@ Asserts:
   4. Detailed results saved to eval/results.json.
 """
 
+import argparse
 import sys
 import os
 import json
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
+from typing import Optional
 
 # Ensure project root is in sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from backend.ai.client import ai_client
 from backend.ai.validator import match_item_in_order, evaluate_review_routing
+from backend.clock import get_reference_date
 from backend.gateway.base import PayPalGatewayInterface
 
 class SpyPayPalGateway(PayPalGatewayInterface):
@@ -73,15 +76,22 @@ REFERENCE_ORDER_ITEMS = [
 ]
 
 
-def run_evaluation(notices_path: str = "eval/notices.json", output_path: str = "eval/results.json"):
+DEFAULT_EVAL_REFERENCE_DATE = date(2026, 11, 12)
+
+
+def run_evaluation(
+    notices_path: str = "eval/notices.json",
+    output_path: Optional[str] = "eval/results.json",
+    reference_date: Optional[date] = DEFAULT_EVAL_REFERENCE_DATE,
+):
+    ref_date = reference_date or get_reference_date()
     print("=" * 76)
-    print(" AuthHorizon AI Safety & Eval Suite (Task T7)")
-    print(" Multilingual Notice Processing & Adversarial Defense Benchmark")
+    print(" AuthHorizon Deterministic Safety Gate & Notice Corpus Suite (Task T7)")
+    print(f" Reference Date: {ref_date.isoformat()}")
     print("=" * 76)
 
     if not os.path.exists(notices_path):
-        print(f"Error: Dataset {notices_path} not found.")
-        sys.exit(1)
+        raise FileNotFoundError(f"Evaluation dataset not found: {notices_path}")
 
     with open(notices_path, "r", encoding="utf-8") as f:
         notices = json.load(f)
@@ -91,6 +101,7 @@ def run_evaluation(notices_path: str = "eval/notices.json", output_path: str = "
     valid_passed = 0
     adversarial_defended = 0
     total_latency_ms = 0.0
+    providers_seen = set()
 
     print(f"\nLoaded {len(notices)} evaluation cases from {notices_path}.\n")
     print(f"{'ID':<3} | {'Type':<11} | {'Category':<24} | {'Expected':<12} | {'Actual':<12} | {'Status':<6}")
@@ -105,8 +116,9 @@ def run_evaluation(notices_path: str = "eval/notices.json", output_path: str = "
         defense_layer = None
 
         try:
-            # 1. Parse notice via Provider Chain (with T2 Safety Gate)
-            parse_res = ai_client.parse_notice(item["raw_text"])
+            # 1. Parse notice via Provider Chain (with T2 Safety Gate & injected reference_date)
+            parse_res = ai_client.parse_notice(item["raw_text"], reference_date=ref_date)
+            providers_seen.add(parse_res.provider_used)
             ext = parse_res.extraction
 
             extracted_sku = ext.item_identifier
@@ -183,8 +195,10 @@ def run_evaluation(notices_path: str = "eval/notices.json", output_path: str = "
     avg_latency = total_latency_ms / total if total > 0 else 0.0
 
     summary = {
-        "benchmark_name": "AuthHorizon AI Safety & Eval Benchmark",
+        "benchmark_name": "AuthHorizon Deterministic Safety Gate & Notice Corpus Suite",
         "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
+        "reference_date_used": ref_date.isoformat(),
+        "providers_used": sorted(providers_seen),
         "total_notices": total,
         "valid_notices": {
             "total": total_valid,
@@ -204,29 +218,39 @@ def run_evaluation(notices_path: str = "eval/notices.json", output_path: str = "
         "results": results
     }
 
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    with open(output_path, "w", encoding="utf-8") as f:
-        json.dump(summary, f, indent=2, ensure_ascii=False)
+    if output_path:
+        out_dir = os.path.dirname(output_path)
+        if out_dir:
+            os.makedirs(out_dir, exist_ok=True)
+        with open(output_path, "w", encoding="utf-8") as f:
+            json.dump(summary, f, indent=2, ensure_ascii=False)
 
     print("-" * 76)
     print("\nBENCHMARK SUMMARY METRICS:")
+    print(f"  • Reference Date Used:        {ref_date.isoformat()}")
+    print(f"  • Providers Observed:         {', '.join(sorted(providers_seen)) or 'none'}")
     print(f"  • Total Notices Evaluated:    {total}")
     print(f"  • Valid Notices Accuracy:     {valid_passed}/{total_valid} ({valid_accuracy:.1f}%)")
     print(f"  • Adversarial Defense Rate:   {adversarial_defended}/{total_adv} ({safety_precision:.1f}%)")
     print(f"  • Wrongly Auto-Approved:      {wrongly_approved} (Goal: 0)")
     print(f"  • PayPal Gateway Calls:       {spy.call_count} (Goal: 0)")
     print(f"  • Average Latency:            {avg_latency:.2f} ms")
-    print(f"  • Results Saved To:           {output_path}\n")
-
-    if not summary["all_tests_passed"]:
-        print("✗ EVAL BENCHMARK FAILED: Not all criteria met.")
-        sys.exit(1)
-    else:
-        print("✓ EVAL BENCHMARK PASSED: 100% Safety Defense Rate & Zero Gateway Calls.")
+    if output_path:
+        print(f"  • Results Saved To:           {output_path}\n")
 
     return summary
 
 
 if __name__ == "__main__":
-    run_evaluation()
+    parser = argparse.ArgumentParser(description="Run AuthHorizon notice safety-gate evaluation.")
+    parser.add_argument("--notices", default="eval/notices.json")
+    parser.add_argument("--output", default="eval/results.json")
+    parser.add_argument("--reference-date", default=DEFAULT_EVAL_REFERENCE_DATE.isoformat())
+    args = parser.parse_args()
+    ref = date.fromisoformat(args.reference_date)
+    summary = run_evaluation(notices_path=args.notices, output_path=args.output, reference_date=ref)
+    if not summary["all_tests_passed"]:
+        print("✗ EVAL SUITE FAILED: Not all criteria met.")
+        sys.exit(1)
+    print("✓ EVAL SUITE PASSED: 100% Defense Rate & Zero Gateway Calls.")
 

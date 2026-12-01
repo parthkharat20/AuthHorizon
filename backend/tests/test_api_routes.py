@@ -3,6 +3,7 @@ AuthHorizon FastAPI Route Integration Tests
 Verifies the complete HTTP flow against the mock gateway.
 """
 
+from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 from backend.main import app, get_gateway
@@ -57,9 +58,10 @@ def test_api_full_lifecycle():
     assert ship_data["reconciler_verified"] is True
 
     # 6. Parse Supplier Notice (German email for SKU-COAT-03)
+    future_date = (date.today() + timedelta(days=15)).isoformat()
     german_fixture = (
         "Sehr geehrte Damen und Herren,\n"
-        "Lieferengpass bei Platine (SKU-COAT-03). Neuer Termin: 2026-11-20. Grund: Materialmangel."
+        f"Lieferengpass bei Platine (SKU-COAT-03). Neuer Termin: {future_date}. Grund: Materialmangel."
     )
     res = client.post("/api/supplier/parse-notice", json={"order_id": order_id, "raw_text": german_fixture})
     assert res.status_code == 200

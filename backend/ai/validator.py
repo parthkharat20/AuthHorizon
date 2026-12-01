@@ -12,6 +12,7 @@ import re
 import unicodedata
 from datetime import datetime, date, timedelta
 from typing import Tuple, List, Dict, Any, Optional, Set
+from backend.clock import get_reference_date
 from backend.models import AIExtractionResult, Confidence
 
 # Per-language currency words dictionary (en/de/da/ja)
@@ -67,10 +68,10 @@ def normalize_date_literal(date_str: str) -> str:
     return s
 
 
-def validate_ship_date(date_str: str) -> str:
+def validate_ship_date(date_str: str, reference_date: Optional[date] = None) -> str:
     """
     Enforces ^\\d{4}-\\d{2}-\\d{2}$ and checks that the date is a plausible future date
-    (today or later, and within 365 days).
+    relative to reference_date (defaults to injected server reference clock).
     """
     normalized = normalize_date_literal(date_str)
     if not re.match(r'^\d{4}-\d{2}-\d{2}$', normalized):
@@ -83,7 +84,7 @@ def validate_ship_date(date_str: str) -> str:
     except ValueError as e:
         raise ValueError(f"Financial Safety Gate Violation: Invalid calendar date '{normalized}': {e}")
         
-    today = date.today()
+    today = reference_date or get_reference_date()
     if parsed < today:
         raise ValueError(f"Financial Safety Gate Violation: new_ship_date '{normalized}' is in the past (today: {today})")
         
@@ -148,14 +149,19 @@ def validate_ai_text_field(text: str, field_name: str = "text", allow_placeholde
     return normalized
 
 
-def sanitize_and_validate_extraction(raw_extraction: Dict[str, Any]) -> AIExtractionResult:
+def sanitize_and_validate_extraction(
+    raw_extraction: Dict[str, Any],
+    reference_date: Optional[date] = None,
+) -> AIExtractionResult:
     """
     Applies deterministic T2 safety gate to raw extraction dictionary before Pydantic parsing.
     """
+    ref_date = reference_date or get_reference_date()
+
     # Normalize ship date
     if "new_ship_date" in raw_extraction:
         raw_extraction["new_ship_date"] = normalize_date_literal(str(raw_extraction["new_ship_date"]))
-        validate_ship_date(raw_extraction["new_ship_date"])
+        validate_ship_date(raw_extraction["new_ship_date"], reference_date=ref_date)
 
     # Validate reason field
     if "reason" in raw_extraction:
@@ -171,7 +177,7 @@ def sanitize_and_validate_extraction(raw_extraction: Dict[str, Any]) -> AIExtrac
         if words.intersection(ALL_CURRENCY_WORDS):
             raise ValueError(f"Financial Safety Gate Violation: item_identifier contains currency term")
 
-    return AIExtractionResult(**raw_extraction)
+    return AIExtractionResult.model_validate(raw_extraction, context={"reference_date": ref_date})
 
 
 def match_item_in_order(

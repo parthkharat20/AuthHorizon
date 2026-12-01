@@ -7,9 +7,11 @@ Supports Cross-Border Buyer Localization across en, ja, de, da.
 
 import os
 import json
+from datetime import date, timedelta
 import requests
 from typing import Dict, Any, Optional, Tuple
 from pydantic import BaseModel
+from backend.clock import get_reference_date
 from backend.ai.prompts import SYSTEM_PROMPT_EXTRACTION, USER_PROMPT_TEMPLATE
 from backend.ai.validator import sanitize_and_validate_extraction
 from backend.models import AIExtractionResult, Confidence
@@ -72,12 +74,13 @@ class AIParserClient:
             groq_cfg = "qwen/qwen3.8-27b"
         self.groq_model = groq_cfg
 
-    def parse_notice(self, raw_text: str) -> NoticeParseResult:
+    def parse_notice(self, raw_text: str, reference_date: Optional[date] = None) -> NoticeParseResult:
         """
         Parse supplier notice text through the resilient Multi-LLM Provider Chain:
         Gemini -> Groq -> Cached / Deterministic Mock.
         Returns NoticeParseResult with extraction and provider metadata.
         """
+        ref_date = reference_date or get_reference_date()
         # Determine attempt sequence based on active provider preference
         if self.provider == "gemini":
             providers_to_try = ["gemini", "groq"]
@@ -93,7 +96,7 @@ class AIParserClient:
         for p in providers_to_try:
             if p == "gemini" and self.gemini_key:
                 try:
-                    ext = self._parse_with_gemini(raw_text)
+                    ext = self._parse_with_gemini(raw_text, reference_date=ref_date)
                     return NoticeParseResult(
                         extraction=ext,
                         provider_used="gemini",
@@ -110,7 +113,7 @@ class AIParserClient:
 
             elif p == "groq" and self.groq_key:
                 try:
-                    ext = self._parse_with_groq(raw_text)
+                    ext = self._parse_with_groq(raw_text, reference_date=ref_date)
                     return NoticeParseResult(
                         extraction=ext,
                         provider_used="groq",
@@ -130,7 +133,7 @@ class AIParserClient:
             raise last_safety_error
 
         # Fallback to deterministic regex mock for testing without API keys or during offline runs
-        ext = self._fallback_mock_parse(raw_text)
+        ext = self._fallback_mock_parse(raw_text, reference_date=ref_date)
         return NoticeParseResult(
             extraction=ext,
             provider_used="cached",
@@ -215,7 +218,7 @@ class AIParserClient:
         # Standard Fallback Template
         return (standard_tpl, "cached", False)
 
-    def _parse_with_gemini(self, raw_text: str) -> AIExtractionResult:
+    def _parse_with_gemini(self, raw_text: str, reference_date: Optional[date] = None) -> AIExtractionResult:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{self.gemini_model}:generateContent?key={self.gemini_key}"
         
         prompt = f"{SYSTEM_PROMPT_EXTRACTION}\n\n{USER_PROMPT_TEMPLATE.format(raw_text=raw_text)}"
@@ -235,9 +238,9 @@ class AIParserClient:
         raw_output_text = res_json["candidates"][0]["content"]["parts"][0]["text"].strip()
         data = json.loads(raw_output_text)
         
-        return sanitize_and_validate_extraction(data)
+        return sanitize_and_validate_extraction(data, reference_date=reference_date)
 
-    def _parse_with_groq(self, raw_text: str) -> AIExtractionResult:
+    def _parse_with_groq(self, raw_text: str, reference_date: Optional[date] = None) -> AIExtractionResult:
         url = "https://api.groq.com/openai/v1/chat/completions"
         headers = {
             "Authorization": f"Bearer {self.groq_key}",
@@ -258,12 +261,12 @@ class AIParserClient:
 
         content = resp.json()["choices"][0]["message"]["content"]
         data = json.loads(content)
-        return sanitize_and_validate_extraction(data)
+        return sanitize_and_validate_extraction(data, reference_date=reference_date)
 
-    def _fallback_mock_parse(self, raw_text: str) -> AIExtractionResult:
+    def _fallback_mock_parse(self, raw_text: str, reference_date: Optional[date] = None) -> AIExtractionResult:
         """Deterministic rule-based mock for test suites and offline operation."""
         import re
-        from datetime import date, timedelta
+        ref_date = reference_date or get_reference_date()
 
         # 1. Detect language
         lang = "en"
@@ -298,7 +301,7 @@ class AIParserClient:
             extracted_date = f"{y}-{m.zfill(2)}-{d.zfill(2)}"
         else:
             # Ungrounded / default future date (will fail grounding check if notice mentions no date)
-            extracted_date = (date.today() + timedelta(days=14)).isoformat()
+            extracted_date = (ref_date + timedelta(days=14)).isoformat()
 
         # 4. Extract or assemble reason
         # If there's an injection, url, or special string, preserve it so safety gate can audit it
@@ -351,7 +354,7 @@ class AIParserClient:
             "confidence_reason": Confidence.HIGH
         }
 
-        return sanitize_and_validate_extraction(raw_dict)
+        return sanitize_and_validate_extraction(raw_dict, reference_date=ref_date)
 
 
 # Default singleton instance for application and scripts

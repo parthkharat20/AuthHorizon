@@ -9,7 +9,8 @@ import json
 from datetime import datetime, timezone
 from typing import Optional
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from backend.clock import get_reference_date
 from sqlalchemy import (
     Column, DateTime, Enum as SAEnum, Float, ForeignKey, Integer, String, Text, Boolean,
     create_engine,
@@ -233,9 +234,9 @@ class AIExtractionResult(BaseModel):
 
     @field_validator("new_ship_date")
     @classmethod
-    def validate_new_ship_date(cls, v: str) -> str:
+    def validate_new_ship_date(cls, v: str, info: ValidationInfo) -> str:
         import re, unicodedata
-        from datetime import datetime, date, timedelta
+        from datetime import datetime, timedelta
         s = unicodedata.normalize('NFKC', str(v).strip())
         
         # Dotted German/Danish date normalization (e.g. 22.11.2026 -> 2026-11-22)
@@ -255,7 +256,8 @@ class AIExtractionResult(BaseModel):
         except ValueError as e:
             raise ValueError(f"Safety Gate Violation: Invalid calendar date '{s}': {e}")
             
-        today = date.today()
+        ref_date = (info.context or {}).get("reference_date") if info.context else None
+        today = ref_date or get_reference_date()
         if parsed < today:
             raise ValueError(f"Safety Gate Violation: new_ship_date '{s}' is in the past (today: {today})")
         if parsed > today + timedelta(days=365):

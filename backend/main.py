@@ -6,9 +6,10 @@ End-to-end payment lifecycle, deterministic validation gates, AI parser, and SQL
 import os
 import json
 import uuid
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from typing import List, Dict, Any, Optional
 from pydantic import BaseModel
+from backend.clock import get_reference_date
 
 from fastapi import FastAPI, Depends, HTTPException, Header, Request, Response, status
 from fastapi.middleware.cors import CORSMiddleware
@@ -92,6 +93,11 @@ def get_gateway() -> PayPalGatewayInterface:
     )
 
 ai_client = AIParserClient()
+
+
+def get_current_date() -> date:
+    """Server-side date dependency (overridable in tests, never client-controlled)."""
+    return get_reference_date()
 
 
 # ── Health & Diagnostics ─────────────────────────────────────────
@@ -415,7 +421,8 @@ def ship_partial_in_stock(
 @app.post("/api/supplier/parse-notice")
 def parse_supplier_notice(
     req: DelayNoticeInput,
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
+    current_date: date = Depends(get_current_date),
 ):
     """AI extraction + deterministic validation gate."""
     order = db.query(OrderModel).filter(OrderModel.id == req.order_id).first()
@@ -424,7 +431,7 @@ def parse_supplier_notice(
 
     # Run AI Extraction
     try:
-        parse_result = ai_client.parse_notice(req.raw_text)
+        parse_result = ai_client.parse_notice(req.raw_text, reference_date=current_date)
     except Exception as e:
         raise HTTPException(status_code=422, detail=f"AI Safety / Parsing error: {str(e)}")
 
@@ -1382,13 +1389,17 @@ def list_orders(db: Session = Depends(get_db)):
 
 # ── AI Safety & Eval Benchmark (T7) ──────────────────────────────
 
+# Historical fixture reference date for eval/notices.json reproducibility (2026-11-12)
+EVAL_CORPUS_REFERENCE_DATE = date(2026, 11, 12)
+
+
 @app.get("/api/eval/summary")
 def get_eval_summary():
-    """Returns the latest AI Safety & Eval benchmark results."""
+    """Returns the latest deterministic safety-gate & notice-corpus eval results."""
     eval_file = os.path.join(os.path.dirname(os.path.dirname(__file__)), "eval", "results.json")
     if not os.path.exists(eval_file):
         from scripts.run_eval import run_evaluation
-        return run_evaluation()
+        return run_evaluation(reference_date=EVAL_CORPUS_REFERENCE_DATE)
 
     with open(eval_file, "r", encoding="utf-8") as f:
         return json.load(f)
@@ -1396,9 +1407,9 @@ def get_eval_summary():
 
 @app.post("/api/eval/run")
 def trigger_eval_run():
-    """Triggers an on-demand re-execution of the 20-notice AI Safety & Eval suite."""
+    """Triggers an on-demand re-execution of the 20-notice deterministic gate eval suite."""
     from scripts.run_eval import run_evaluation
-    return run_evaluation()
+    return run_evaluation(reference_date=EVAL_CORPUS_REFERENCE_DATE)
 
 
 # ── Real-Time Server-Sent Events (SSE) Stream ────────────────────

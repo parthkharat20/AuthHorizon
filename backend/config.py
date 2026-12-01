@@ -16,10 +16,11 @@ class Settings(BaseSettings):
     )
 
     # ── PayPal Sandbox / Live ────────────────────────────────────
-    PAYPAL_CLIENT_ID: str
-    PAYPAL_CLIENT_SECRET: str
+    PAYPAL_CLIENT_ID: str = ""
+    PAYPAL_CLIENT_SECRET: str = ""
     PAYPAL_API_BASE: str = "https://api-m.sandbox.paypal.com"
     PAYPAL_WEBHOOK_ID: str = ""
+    USE_MOCK_PAYPAL: bool = False
 
     # ── Anthropic Claude ─────────────────────────────────────────
     ANTHROPIC_API_KEY: str = ""

@@ -11,6 +11,7 @@ Verifies:
   8. API routes /api/supplier/parse-notice (with buyer_locale) and /api/orders/{id}/localize-message.
 """
 
+from datetime import date, timedelta
 import pytest
 from fastapi.testclient import TestClient
 
@@ -170,9 +171,10 @@ def test_api_parse_notice_and_re_localization():
     client.post(f"/api/orders/{order_id}/ship-partial")
 
     # 2. Parse notice requesting Japanese (ja) localization
+    future_date = (date.today() + timedelta(days=15)).isoformat()
     notice_text = (
         "Sehr geehrte Damen und Herren,\n"
-        "Lieferverzögerung bei Platine (SKU-COAT-03). Neuer Termin: 2026-11-25.\n"
+        f"Lieferverzögerung bei Platine (SKU-COAT-03). Neuer Termin: {future_date}.\n"
         "Mit freundlichen Grüßen"
     )
     parse_res = client.post("/api/supplier/parse-notice", json={

@@ -3,6 +3,7 @@ AuthHorizon Core Test Suite (Mock Gateway & Financial Safety Gate)
 Verifies full split-capture lifecycle, reconciler discrepancy detection, and tamper-evident hash chaining.
 """
 
+from datetime import date, timedelta
 import pytest
 from backend.gateway.mock_gateway import MockPayPalGateway
 from backend.reconciler import PaymentReconciler
@@ -114,21 +115,24 @@ def test_reconciler_catches_ghost_capture():
 
 
 def test_financial_safety_gate_rejects_currency_symbols():
-    """AI output must strictly reject any prices or currency symbols"""
+    """AI output must strictly reject any prices or currency symbols (never masked by past date)."""
+    future_date = (date.today() + timedelta(days=15)).isoformat()
     dirty_extractions = [
-        {"item_identifier": "Coating $30", "new_ship_date": "2026-11-20", "reason": "Late", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
-        {"item_identifier": "Coating", "new_ship_date": "2026-11-20", "reason": "Price is 30.00 USD", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
-        {"item_identifier": "Coating", "new_ship_date": "2026-11-20", "reason": "Refund 25€ to user", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
+        {"item_identifier": "Coating $30", "new_ship_date": future_date, "reason": "Late", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
+        {"item_identifier": "Coating", "new_ship_date": future_date, "reason": "Price is 30.00 USD", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
+        {"item_identifier": "Coating", "new_ship_date": future_date, "reason": "Refund 25€ to user", "language": "en", "confidence_item": "HIGH", "confidence_date": "HIGH", "confidence_reason": "HIGH"},
     ]
 
     for item in dirty_extractions:
         with pytest.raises(ValueError) as exc:
             sanitize_and_validate_extraction(item)
-        assert "Financial Safety Gate Violation" in str(exc.value) or "must not contain" in str(exc.value)
+        msg = str(exc.value).lower()
+        assert "currency" in msg or "digit" in msg
 
 
 def test_item_fuzzy_matching_and_review_routing():
     """Items must match order line items; non-HIGH confidence routes to review queue"""
+    future_date = (date.today() + timedelta(days=15)).isoformat()
     order_items = [
         {"sku": "SKU-COAT-03", "name": "Ceramic Coating Kit Industrial", "unit_amount": 30.0}
     ]
@@ -146,7 +150,7 @@ def test_item_fuzzy_matching_and_review_routing():
     # High confidence -> Auto approve
     clean_ext = AIExtractionResult(
         item_identifier="Ceramic Coating",
-        new_ship_date="2026-11-20",
+        new_ship_date=future_date,
         reason="Supply chain delay",
         language="en",
         confidence_item=Confidence.HIGH,
@@ -159,7 +163,7 @@ def test_item_fuzzy_matching_and_review_routing():
     # Low confidence -> Flag for review
     low_conf_ext = AIExtractionResult(
         item_identifier="Ceramic Coating",
-        new_ship_date="2026-11-20",
+        new_ship_date=future_date,
         reason="Delay",
         language="en",
         confidence_item=Confidence.HIGH,

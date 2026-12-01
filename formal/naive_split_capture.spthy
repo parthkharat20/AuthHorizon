@@ -1,0 +1,156 @@
+/*
+ * Baseline Standard CaaS Deferred Split-Capture Protocol (Unprotected Reference)
+ * Models PSP currency-cap-only enforcement without SKU Merkle binding,
+ * /reauthorize lineage linking, FTC Tier-2 opt-in guards, or buyer STH checkpoints.
+ *
+ * Expected outcome under `tamarin-prover --prove`:
+ *   - exec_baseline_capture: verified (protocol executes normally)
+ *   - P1..P4 safety lemmas: falsified (Tamarin discovers concrete attack traces)
+ */
+
+theory NaiveSplitCapture
+begin
+
+builtins: hashing, signing
+
+/* Public key infrastructure */
+rule Register_PK:
+    [ Fr(~sk) ]
+  --[ Register($A, pk(~sk)) ]->
+    [ !Ltk($A, ~sk), !Pk($A, pk(~sk)), Out(pk(~sk)) ]
+
+/* Compromised merchant key or rogue merchant endpoint exposure */
+rule Compromise_Merchant:
+    [ !Ltk($M, ~skM) ]
+  --[ MerchantCompromised($M) ]->
+    [ Out(~skM) ]
+
+/* Step 1: Buyer authorizes checkout hold at PSP for an order with stock + backorder item */
+rule Checkout_Hold:
+    [ !Ltk($B, ~skB), Fr(~oid), Fr(~auth0) ]
+  --[
+      Checkout($B, $M, ~oid, ~auth0, 'SKU_ORIG', 'AMT_9000')
+    ]->
+    [
+      !OrderMeta(~oid, $B, $M, 'SKU_ORIG'),
+      PSP_Auth(~oid, $M, ~auth0, 'OPEN'),
+      Merchant_Order(~oid, $B, $M, ~auth0, 'INIT'),
+      Out(<'CHK', ~oid, ~auth0>)
+    ]
+
+/* Step 2: Standard PSP /reauthorize mints auth1 WITHOUT retiring auth0 or chaining */
+rule PSP_Reauthorize_Naive:
+    [ PSP_Auth(~oid, $M, auth0, 'OPEN'), Fr(~auth1), In(<'REQ_REAUTH', ~oid, auth0>) ]
+  --[
+      Reauthorized(~oid, auth0, ~auth1)
+    ]->
+    [
+      PSP_Auth(~oid, $M, auth0, 'OPEN'),
+      PSP_Auth(~oid, $M, ~auth1, 'OPEN'),
+      Out(<'NEW_AUTH', ~oid, ~auth1>)
+    ]
+
+/* Step 3: Merchant dispatches delay notice (Tier1 <=30d OR Tier2 >30d/Round2) */
+rule Dispatch_Delay_Notice:
+    [ Merchant_Order(~oid, $B, $M, auth_id, 'INIT'), In(<'MAKE_NOTICE', tier>) ]
+  --[
+      NoticeSent(~oid, tier)
+    ]->
+    [
+      Merchant_DelayState(~oid, $B, $M, auth_id, tier),
+      Out(<'NOTICE', ~oid, tier>)
+    ]
+
+/* Step 4: Buyer submits genuine consent ONLY when Buyer acts explicitly */
+rule Buyer_Genuine_Consent:
+    [ !Ltk($B, ~skB), !OrderMeta(~oid, $B, $M, orig_sku), In(<'NOTICE', ~oid, tier>), In(<'BUYER_CHOICE', choice, sku>) ]
+  --[
+      BuyerConsented(~oid, $B, choice, sku, tier)
+    ]->
+    [
+      Buyer_ClientState(~oid, $B, choice, sku),
+      Merchant_ServerLog(~oid, 'LOG_1', choice, sku),
+      Out(<'CONSENT_SUBMIT', ~oid, choice, sku>)
+    ]
+
+/*
+ * Step 5A: Naive Merchant/PSP Capture for Consented or Arbitrary Swap
+ * Vulnerability P1/P2: Merchant sends capture with ANY sku/amt over public channel;
+ * PSP only checks an open PSP_Auth exists and does not verify Buyer's signature,
+ * SKU lineage, or whether auth_id was superseded!
+ */
+rule Naive_Capture:
+    [
+      PSP_Auth(~oid, $M, auth_id, 'OPEN'),
+      !OrderMeta(~oid, $B, $M, orig_sku),
+      In(<'CAP_REQ', ~oid, auth_id, settled_sku, tier>)
+    ]
+  --[
+      SettledCapture(~oid, $B, $M, auth_id, settled_sku, tier),
+      Settled_Any(~oid)
+    ]->
+    [ Out(<'CAPTURED', ~oid, auth_id, settled_sku>) ]
+
+/*
+ * Step 5B: Naive Timeout Opt-Out Capture
+ * Vulnerability P3: Merchant settles automatically on timeout regardless of tier
+ * (even when tier = 'TIER2_MANDATORY_OPTIN').
+ */
+rule Naive_Timeout_OptOut_Capture:
+    [
+      PSP_Auth(~oid, $M, auth_id, 'OPEN'),
+      Merchant_DelayState(~oid, $B, $M, auth_id, tier),
+      !OrderMeta(~oid, $B, $M, orig_sku)
+    ]
+  --[
+      OptOutCaptured(~oid, $B, auth_id, orig_sku, tier),
+      SettledCapture(~oid, $B, $M, auth_id, orig_sku, tier)
+    ]->
+    [ Out(<'OPTOUT_CAPTURED', ~oid, auth_id>) ]
+
+/*
+ * Step 6: Dispute Export Without Buyer Witness Checkpoints
+ * Vulnerability P4: Merchant exports 'LOG_0' (truncated tail) claiming Buyer never consented.
+ */
+rule Naive_Dispute_Arbitrator:
+    [ !OrderMeta(~oid, $B, $M, orig_sku), In(<'EXPORT_LOG', ~oid, reported_len>) ]
+  --[
+      DisputeAccepted(~oid, $B, reported_len)
+    ]->
+    [ ]
+
+/* Reachability check */
+lemma exec_baseline_capture:
+    exists-trace
+    "Ex oid B M auth0 sku tier #i #j.
+        Checkout(B, M, oid, auth0, 'SKU_ORIG', 'AMT_9000') @ i &
+        SettledCapture(oid, B, M, auth0, sku, tier) @ j & i < j"
+
+/* P1: Every non-original SKU capture must correspond to an explicit Buyer consent for that SKU */
+lemma P1_no_unconsented_swap_fails:
+    "All oid B M auth_id sku tier #j.
+        SettledCapture(oid, B, M, auth_id, sku, tier) @ j & not(sku = 'SKU_ORIG')
+        ==> Ex choice #i. BuyerConsented(oid, B, choice, sku, tier) @ i & i < j"
+
+/* P2: A capture on a reauthorized handle auth1 must follow reauth and cannot leave auth0 active */
+lemma P2_reauth_exclusivity_fails:
+    "All oid B M auth0 auth1 sku1 sku2 t1 t2 #r #c1 #c2.
+        Reauthorized(oid, auth0, auth1) @ r &
+        SettledCapture(oid, B, M, auth0, sku1, t1) @ c1 &
+        SettledCapture(oid, B, M, auth1, sku2, t2) @ c2 & r < c1 & r < c2
+        ==> F"
+
+/* P3: Tier-2 mandatory opt-in captures cannot succeed via silence/opt-out */
+lemma P3_ftc_tier2_optin_fails:
+    "All oid B auth_id sku #j.
+        OptOutCaptured(oid, B, auth_id, sku, 'TIER2_MANDATORY_OPTIN') @ j
+        ==> Ex choice c_sku #i. BuyerConsented(oid, B, choice, c_sku, 'TIER2_MANDATORY_OPTIN') @ i & i < j"
+
+/* P4: Arbitrator cannot accept empty/truncated 'LOG_0' export after genuine Buyer consent */
+lemma P4_tail_truncation_fails:
+    "All oid B choice sku tier #i #j.
+        BuyerConsented(oid, B, choice, sku, tier) @ i &
+        DisputeAccepted(oid, B, 'LOG_0') @ j & i < j
+        ==> F"
+
+end

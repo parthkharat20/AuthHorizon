@@ -1,0 +1,294 @@
+{
+  "executed_at_utc": "2026-12-01T20:40:07.761842+00:00",
+  "tools": {
+    "tamarin_prover": "tamarin-prover 1.12.0, (C) David Basin, Cas Cremers, Jannik Dreier, Simon Meier, Ralf Sasse, Benedikt Schmidt, 2010-2023",
+    "z3_bounded_horizon_steps": 6
+  },
+  "tamarin": {
+    "naive_split_capture": {
+      "theory_file": "formal/naive_split_capture.spthy",
+      "exit_code": 0,
+      "wellformedness_passed": true,
+      "tamarin_processing_seconds": 1.16,
+      "wall_seconds": 1.226,
+      "lemmas": [
+        {
+          "lemma": "exec_baseline_capture",
+          "quantifier": "exists-trace",
+          "status": "verified",
+          "steps": 8
+        },
+        {
+          "lemma": "P1_no_unconsented_swap_fails",
+          "quantifier": "all-traces",
+          "status": "falsified",
+          "steps": 7
+        },
+        {
+          "lemma": "P2_reauth_exclusivity_fails",
+          "quantifier": "all-traces",
+          "status": "falsified",
+          "steps": 16
+        },
+        {
+          "lemma": "P3_ftc_tier2_optin_fails",
+          "quantifier": "all-traces",
+          "status": "falsified",
+          "steps": 5
+        },
+        {
+          "lemma": "P4_tail_truncation_fails",
+          "quantifier": "all-traces",
+          "status": "falsified",
+          "steps": 6
+        }
+      ],
+      "summary_tail": [
+        "==============================================================================",
+        "summary of summaries:",
+        "",
+        "analyzed: /Users/parthkharat/Desktop/ETH/AuthHorizon/formal/naive_split_capture.spthy",
+        "",
+        "  processing time: 1.16s",
+        "  ",
+        "  exec_baseline_capture (exists-trace): verified (8 steps)",
+        "  P1_no_unconsented_swap_fails (all-traces): falsified - found trace (7 steps)",
+        "  P2_reauth_exclusivity_fails (all-traces): falsified - found trace (16 steps)",
+        "  P3_ftc_tier2_optin_fails (all-traces): falsified - found trace (5 steps)",
+        "  P4_tail_truncation_fails (all-traces): falsified - found trace (6 steps)",
+        "",
+        "==============================================================================",
+        "",
+        "maude tool: 'maude'",
+        " checking version: 3.5.1. OK.",
+        " checking installation: OK.",
+        "[Theory NaiveSplitCapture] Theory loaded",
+        "[Theory NaiveSplitCapture] Theory translated",
+        "[Theory NaiveSplitCapture] Derivation checks started",
+        "[Theory NaiveSplitCapture] Derivation checks ended",
+        "[Theory NaiveSplitCapture] Theory closed",
+        "[Saturating Sources] Step 1 (Max 5)",
+        "[Saturating Sources] Done"
+      ]
+    },
+    "split_link_protocol": {
+      "theory_file": "formal/split_link.spthy",
+      "exit_code": 0,
+      "wellformedness_passed": true,
+      "tamarin_processing_seconds": 16.85,
+      "wall_seconds": 16.911,
+      "lemmas": [
+        {
+          "lemma": "exec_honest_swap_after_reauth",
+          "quantifier": "exists-trace",
+          "status": "verified",
+          "steps": 25
+        },
+        {
+          "lemma": "exec_honest_tier1_optout",
+          "quantifier": "exists-trace",
+          "status": "verified",
+          "steps": 9
+        },
+        {
+          "lemma": "exec_honest_dispute_arbitration",
+          "quantifier": "exists-trace",
+          "status": "verified",
+          "steps": 13
+        },
+        {
+          "lemma": "P1_delegated_dynamic_linking",
+          "quantifier": "all-traces",
+          "status": "verified",
+          "steps": 111
+        },
+        {
+          "lemma": "P2_reauth_exclusivity",
+          "quantifier": "all-traces",
+          "status": "verified",
+          "steps": 11
+        },
+        {
+          "lemma": "P3_ftc_tier2_optin_required",
+          "quantifier": "all-traces",
+          "status": "verified",
+          "steps": 77
+        },
+        {
+          "lemma": "P4_bilateral_non_equivocation",
+          "quantifier": "all-traces",
+          "status": "verified",
+          "steps": 12
+        }
+      ],
+      "summary_tail": [
+        "",
+        "analyzed: /Users/parthkharat/Desktop/ETH/AuthHorizon/formal/split_link.spthy",
+        "",
+        "  processing time: 16.85s",
+        "  ",
+        "  exec_honest_swap_after_reauth (exists-trace): verified (25 steps)",
+        "  exec_honest_tier1_optout (exists-trace): verified (9 steps)",
+        "  exec_honest_dispute_arbitration (exists-trace): verified (13 steps)",
+        "  P1_delegated_dynamic_linking (all-traces): verified (111 steps)",
+        "  P2_reauth_exclusivity (all-traces): verified (11 steps)",
+        "  P3_ftc_tier2_optin_required (all-traces): verified (77 steps)",
+        "  P4_bilateral_non_equivocation (all-traces): verified (12 steps)",
+        "",
+        "==============================================================================",
+        "",
+        "maude tool: 'maude'",
+        " checking version: 3.5.1. OK.",
+        " checking installation: OK.",
+        "[Theory SplitLinkProtocol] Theory loaded",
+        "[Theory SplitLinkProtocol] Theory translated",
+        "[Theory SplitLinkProtocol] Derivation checks started",
+        "[Theory SplitLinkProtocol] Derivation checks ended",
+        "[Theory SplitLinkProtocol] Theory closed",
+        "[Saturating Sources] Step 1 (Max 5)",
+        "[Saturating Sources] Done"
+      ]
+    }
+  },
+  "z3_bounded": {
+    "results": [
+      {
+        "property": "P1_No_Unconsented_Substitution_Or_Overprice",
+        "model": "Baseline-CaaS",
+        "result": "sat",
+        "elapsed_ms": 45.43,
+        "counterexample_summary": {
+          "actions": [
+            4,
+            5,
+            7,
+            1,
+            4,
+            2
+          ],
+          "final_captured_cents": 6000,
+          "delay_round": 1,
+          "delay_days": 1,
+          "log_len": 2,
+          "tamper_drop": 0
+        }
+      },
+      {
+        "property": "P2_Reauth_Continuity",
+        "model": "Baseline-CaaS",
+        "result": "sat",
+        "elapsed_ms": 16.9,
+        "counterexample_summary": {
+          "actions": [
+            7,
+            4,
+            7,
+            4,
+            1,
+            3
+          ],
+          "final_captured_cents": 0,
+          "delay_round": 0,
+          "delay_days": 0,
+          "log_len": 2,
+          "tamper_drop": 0
+        }
+      },
+      {
+        "property": "P3_FTC_Tier2_OptIn_Soundness",
+        "model": "Baseline-CaaS",
+        "result": "sat",
+        "elapsed_ms": 16.55,
+        "counterexample_summary": {
+          "actions": [
+            2,
+            4,
+            4,
+            0,
+            6,
+            4
+          ],
+          "final_captured_cents": 0,
+          "delay_round": 1,
+          "delay_days": 31,
+          "log_len": 3,
+          "tamper_drop": 0
+        }
+      },
+      {
+        "property": "P4_Tail_Truncation_NonEquivocation",
+        "model": "Baseline-CaaS",
+        "result": "sat",
+        "elapsed_ms": 15.98,
+        "counterexample_summary": {
+          "actions": [
+            4,
+            4,
+            4,
+            4,
+            4,
+            4
+          ],
+          "final_captured_cents": 0,
+          "delay_round": 0,
+          "delay_days": 0,
+          "log_len": 6,
+          "tamper_drop": 1
+        }
+      },
+      {
+        "property": "P5_PostVoid_Or_OverCap_Safety",
+        "model": "Baseline-CaaS",
+        "result": "sat",
+        "elapsed_ms": 16.21,
+        "counterexample_summary": {
+          "actions": [
+            1,
+            7,
+            1,
+            1,
+            1,
+            1
+          ],
+          "final_captured_cents": 9000,
+          "delay_round": 0,
+          "delay_days": 0,
+          "log_len": 0,
+          "tamper_drop": 0
+        }
+      },
+      {
+        "property": "P1_No_Unconsented_Substitution_Or_Overprice",
+        "model": "Split-Link",
+        "result": "unsat",
+        "elapsed_ms": 25.63
+      },
+      {
+        "property": "P2_Reauth_Continuity",
+        "model": "Split-Link",
+        "result": "unsat",
+        "elapsed_ms": 24.19
+      },
+      {
+        "property": "P3_FTC_Tier2_OptIn_Soundness",
+        "model": "Split-Link",
+        "result": "unsat",
+        "elapsed_ms": 24.07
+      },
+      {
+        "property": "P4_Tail_Truncation_NonEquivocation",
+        "model": "Split-Link",
+        "result": "unsat",
+        "elapsed_ms": 23.45
+      },
+      {
+        "property": "P5_PostVoid_Or_OverCap_Safety",
+        "model": "Split-Link",
+        "result": "unsat",
+        "elapsed_ms": 24.05
+      }
+    ],
+    "baseline_attacks_found": 5,
+    "split_link_verified_unsat": 5
+  }
+}

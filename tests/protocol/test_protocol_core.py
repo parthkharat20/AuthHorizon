@@ -384,3 +384,66 @@ def test_offline_arbitrator_detects_tampering_downgrade_and_tail_truncation():
     }
     v_t2 = verify_dispute_bundle(pk_m, pk_b, tier2_no_optin)
     assert v_t2.valid is False and v_t2.code == "FTC_TIER2_MISSING_OPT_IN"
+
+
+def test_arbitrator_handles_superseded_multiround_notices() -> None:
+    """When N2 supersedes N1 before consent, explicit SWAP on N2 satisfies Tier-2 arbitration."""
+    sk_b, pk_b = keypair_from_seed("buyer-test-1")
+    sk_m, pk_m = keypair_from_seed("merchant-test-1")
+    _, _, bundle, _ = _build_full_valid_bundle()
+    n1 = bundle["delay_notices"][0]["notice_payload"]
+    n2 = build_delay_notice_payload(
+        order_ref="ORD-TEST-1",
+        item_idx=2,
+        delay_round=2,
+        promised_ts="2026-12-05",
+        noticed_ts="2026-12-03",
+        delay_days=15,
+        is_definite=False,
+        deadline_ts="2026-12-10",
+        auth_id="AUTH-E1",
+        reauth_hash=bundle["reauth_epochs"][1]["reauth_chain_hash"],
+    )
+    n2_hash = hash_delay_notice(n2)
+    n2_sig = sign_delay_notice(sk_m, n2)
+    c_n2 = build_consent_payload(
+        seq=1,
+        prev_hash=GENESIS_HASH,
+        order_ref="ORD-TEST-1",
+        item_idx=2,
+        delay_round=2,
+        auth_id="AUTH-E1",
+        reauth_hash=bundle["reauth_epochs"][1]["reauth_chain_hash"],
+        notice_hash=n2_hash,
+        choice="SWAP",
+        swapped_sku="SKU-SWAP-02",
+        swapped_cents=2800,
+        displayed_text="Swapped on N2",
+        locale="en",
+        ts_utc="2026-12-04T10:00:00Z",
+    )
+    sig_b = sign_consent(sk_b, c_n2)
+    d1 = compute_chain_digest(GENESIS_HASH, c_n2, sig_b)
+    sth = build_sth_payload(
+        order_ref="ORD-TEST-1",
+        seq=1,
+        chain_head=d1,
+        captured_cents=8800,
+        held_cents=0,
+        voided_cents=200,
+        reauth_hash=bundle["reauth_epochs"][1]["reauth_chain_hash"],
+        ts_utc="2026-12-04T10:00:00Z",
+    )
+    sth_sig = sign_sth(sk_m, sth)
+    superseded_bundle = {
+        **bundle,
+        "delay_notices": [
+            bundle["delay_notices"][0],
+            {"id": 2, "notice_payload": n2, "notice_hash": n2_hash, "merchant_sig": n2_sig},
+        ],
+        "consent_records": [
+            {**c_n2, "buyer_sig": sig_b, "chain_digest": d1, "sth": sth, "sth_sig_m": sth_sig}
+        ],
+    }
+    res = verify_dispute_bundle(pk_m, pk_b, superseded_bundle, [{"sth": sth, "sig_m": sth_sig}])
+    assert res.valid is True, res

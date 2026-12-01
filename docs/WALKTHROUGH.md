@@ -174,3 +174,12 @@ tamarin-prover --prove formal/sanity_tamarin.spthy
 ### What Could Still Go Wrong Next (Before Days 8–9 Audit & Freeze)
 * Concurrency RTT ablation injects deterministic synthetic `time.sleep` delays into `MockPayPalGateway` inside local FastAPI worker threads (`TestClient`) rather than live sandbox TLS connections over WAN networks.
 * Paper-style evaluation synthesis (`docs/REPORT.md`), final `README.md` update, and clean-room HEAD reproducibility audit (`v1-split-link-freeze`) remain for Days 8–9.
+
+---
+
+## Day 8–9 (`v1-split-link-freeze`): Final Technical Report, Audit & Artifact Freeze
+
+### What Changed Across Days 8–9
+1. **Paper-Style Technical Report ([`docs/REPORT.md`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/docs/REPORT.md)):** Synthesized threat model, PSD2 × FTC × PayPal REST v2 motivation, related-work positioning (`TODO-VERIFY` markings kept strictly where full bibliographic metadata wasn't directly checked), formal verification results, three real bugs uncovered during verification, `E01–E10` exploit comparison, concurrency RTT ablation, `Hypothesis` conformance telemetry, and explicit scope limitations.
+2. **Project Entrypoint ([`README.md`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/README.md)):** Updated repository summary, verified results table, key file map, and reproducibility commands cleanly referencing `results/` and [`docs/REPORT.md`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/docs/REPORT.md).
+3. **Final Clean-Room Verification & Freeze Tag (`v1-split-link-freeze`):** Re-verified zero banned wording across prose, zero modifications to [`evidence/paypal-sandbox-run.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/evidence/paypal-sandbox-run.json) and [`results/baseline.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/baseline.json), clean `104`-test pytest pass, clean `scripts/run_formal_checks.py` Tamarin + Z3 run, and pushed `main` + `v1-split-link-freeze` to `origin`.

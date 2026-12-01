@@ -137,3 +137,40 @@ tamarin-prover --prove formal/sanity_tamarin.spthy
 ### What Could Still Go Wrong Next (Before Days 6–7 Evaluation)
 * The standalone zero-trust CLI arbitrator (`scripts/verify_dispute.py`), multi-thread `Barrier(2/4/8/16)` SQLite contention + RTT ablation benchmark (`split_phase` vs. `coarse_blocking`), and `300`-episode `Hypothesis RuleBasedStateMachine` model-to-code conformance bridge remain to be implemented and executed on Days 6–7.
 * The React frontend UI (`frontend/`) has not yet been checked against the new `consent-challenge` + Ed25519 signature workflow.
+
+---
+
+## Day 6–7 (CHECKPOINT 4): Offline CLI Arbitrator, Concurrency Ablation & `Hypothesis` Conformance
+
+### What Changed Across Days 6–7
+1. **Zero-Trust Offline CLI Arbitrator ([`scripts/verify_dispute.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/scripts/verify_dispute.py)):**
+   * Standalone CLI verifying merchant evidence bundles strictly from Ed25519 public keys and buyer-held `STH_k` checkpoints (`exit 0` valid, `exit 1` fraud/tamper/truncation/equivocation, `exit 2` I/O error) with zero database, FastAPI, or merchant-secret dependency. Tested via [`test_cli_arbitrator.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/tests/protocol/test_cli_arbitrator.py).
+2. **Thread-Safe Gateway & Lock Instrumentation ([`intent_runner.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/gateway/intent_runner.py), [`mock_gateway.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/gateway/mock_gateway.py), [`main.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/main.py)):**
+   * Added per-operation SQLite `BEGIN IMMEDIATE` hold telemetry (`lock_hold_samples_ms`), unified `coarse_blocking` single-transaction ablation mode, `Depends(get_coordinator)` dependency injection, `threading.RLock()` around in-memory gateway ledger maps, explicit `PARTIALLY_CAPTURED` implicit-capture guard, and `CREATED`-state `recover-intents` invariant handling caught during concurrent testing.
+3. **Real Arbitrator Flaw Caught by `Hypothesis RuleBasedStateMachine` ([`arbitrator.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/backend/protocol/arbitrator.py)):**
+   * During stateful fuzzing, when Delay Notice `N2` (`delay_round=2`) superseded Delay Notice `N1` (`delay_round=1`) on the same line item prior to consent and the buyer signed `SWAP` referencing active notice `H(N2)`, `verify_dispute_bundle` initially rejected the valid bundle (`FTC_TIER2_MISSING_OPT_IN` on superseded `N1`).
+   * Updated offline arbitration to evaluate the highest `delay_round` notice per `item_idx` (requiring explicit buyer opt-in on the active/latest superseded notice round) and added regression test `test_arbitrator_handles_superseded_multiround_notices` in [`test_protocol_core.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/tests/protocol/test_protocol_core.py).
+
+### Empirical Results (`results/concurrency_crash_eval.json` & `results/conformance_pbt.json`)
+* **Single-Order `Barrier(2/4/8/16)` Races (`8` scenarios, [`run_concurrency_eval.py`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/scripts/run_concurrency_eval.py)):** `succeeded_200 = 1` winner and `rejected_conflict = N - 1` across `double_ship_partial_race` and `single_use_capability_swap_race`, with `0` HTTP `5xx` errors and `0` conservation errors.
+* **Lock Contention Ablation (`split_phase` vs. `coarse_blocking`):**
+  * At `RTT=100ms, N=16`: `coarse_blocking` serialized (`wall=2347.78 ms`, `avg_lock_hold=107.68 ms`, `4.9x` slower) vs. `split_phase` (`wall=479.34 ms`, `avg_lock_hold=1.59 ms`).
+  * At `RTT=200ms, N=16`: `coarse_blocking` (`wall=3577.87 ms`, `avg_lock_hold=206.22 ms`) vs. `split_phase` (`wall=429.01 ms`, `avg_lock_hold=1.70 ms`, **`8.34x` speedup**), with **`0` conservation errors** across every cell (`N=2,4,8,16`).
+* **Crash & Fault Injection Matrix (`6/6` passed, `0` conservation errors):** `timeout_on_authorize`, `timeout_on_ship_partial` (returns `504`, blocks concurrent mutations `409` while `UNKNOWN`, recovers via `/recover-intents`), `timeout_on_reauthorize`, `timeout_on_consent_swap`, `ghost_capture_fail_closed` (`502`), and `idempotency_key_payload_conflict` (`409`).
+* **`Hypothesis` Model-to-Code Conformance ([`results/conformance_pbt.json`](file:///Users/parthkharat/Desktop/ETH/AuthHorizon/results/conformance_pbt.json)):** `309` episodes completed in `51.08s` (`6,580` chaotic transitions across `9` rules including `686` rejected attacks and `2,936` continuous offline dispute arbitrations) with **`0` violations found**.
+
+### How to Run Days 6–7 Evaluation
+```bash
+# 1. Offline CLI Arbitrator on exported bundle + buyer checkpoint
+.venv/bin/python scripts/verify_dispute.py --bundle <bundle.json> --checkpoints <sth.json>
+
+# 2. Reproduce multi-worker Barrier races, RTT lock ablation, & crash matrix
+.venv/bin/python scripts/run_concurrency_eval.py --output results/concurrency_crash_eval.json
+
+# 3. Reproduce full 300-episode x 25-step Hypothesis conformance verification
+.venv/bin/python scripts/run_conformance_pbt.py --episodes 300 --steps 25 --output results/conformance_pbt.json
+```
+
+### What Could Still Go Wrong Next (Before Days 8–9 Audit & Freeze)
+* Concurrency RTT ablation injects deterministic synthetic `time.sleep` delays into `MockPayPalGateway` inside local FastAPI worker threads (`TestClient`) rather than live sandbox TLS connections over WAN networks.
+* Paper-style evaluation synthesis (`docs/REPORT.md`), final `README.md` update, and clean-room HEAD reproducibility audit (`v1-split-link-freeze`) remain for Days 8–9.

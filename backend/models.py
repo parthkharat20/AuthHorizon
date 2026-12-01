@@ -129,6 +129,10 @@ class OrderModel(Base):
     def total_amount(self) -> float:
         return cents_to_dollars(self.total_cents or 0)
 
+    @total_amount.expression
+    def total_amount(cls):
+        return cls.total_cents / 100.0
+
     @total_amount.setter
     def total_amount(self, value: float) -> None:
         self.total_cents = to_cents(value)
@@ -136,6 +140,10 @@ class OrderModel(Base):
     @hybrid_property
     def captured_amount(self) -> float:
         return cents_to_dollars(self.captured_cents or 0)
+
+    @captured_amount.expression
+    def captured_amount(cls):
+        return cls.captured_cents / 100.0
 
     @captured_amount.setter
     def captured_amount(self, value: float) -> None:
@@ -145,6 +153,10 @@ class OrderModel(Base):
     def held_amount(self) -> float:
         return cents_to_dollars(self.held_cents or 0)
 
+    @held_amount.expression
+    def held_amount(cls):
+        return cls.held_cents / 100.0
+
     @held_amount.setter
     def held_amount(self, value: float) -> None:
         self.held_cents = to_cents(value)
@@ -152,6 +164,10 @@ class OrderModel(Base):
     @hybrid_property
     def voided_amount(self) -> float:
         return cents_to_dollars(self.voided_cents or 0)
+
+    @voided_amount.expression
+    def voided_amount(cls):
+        return cls.voided_cents / 100.0
 
     @voided_amount.setter
     def voided_amount(self, value: float) -> None:
@@ -178,6 +194,10 @@ class LineItemModel(Base):
     @hybrid_property
     def amount(self) -> float:
         return cents_to_dollars(self.unit_cents or 0)
+
+    @amount.expression
+    def amount(cls):
+        return cls.unit_cents / 100.0
 
     @amount.setter
     def amount(self, value: float) -> None:
@@ -260,6 +280,10 @@ class BuyerConsentModel(Base):
             return None
         return cents_to_dollars(self.swapped_cents)
 
+    @swapped_amount.expression
+    def swapped_amount(cls):
+        return cls.swapped_cents / 100.0
+
     @swapped_amount.setter
     def swapped_amount(self, value: Optional[float]) -> None:
         self.swapped_cents = None if value is None else to_cents(value, allow_zero=False)
@@ -290,6 +314,10 @@ class CaptureAuditModel(Base):
     @hybrid_property
     def amount(self) -> float:
         return cents_to_dollars(self.amount_cents or 0)
+
+    @amount.expression
+    def amount(cls):
+        return cls.amount_cents / 100.0
 
     @amount.setter
     def amount(self, value: float) -> None:
